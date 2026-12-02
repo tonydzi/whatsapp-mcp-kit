@@ -600,6 +600,8 @@ if __name__ == "__main__":
         rc = main()
     except KeyboardInterrupt:
         rc = 1
+    except SystemExit:
+        raise
     except BaseException as e:
         print("CRASH: %s: %s" % (type(e).__name__, e), file=sys.stderr)
         rc = 4

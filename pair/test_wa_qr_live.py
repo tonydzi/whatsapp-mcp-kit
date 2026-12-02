@@ -160,6 +160,23 @@ def main():
     check("check exits meaningfully (0/1), not 4", rc2.returncode in (0, 1),
           "code %s" % rc2.returncode)
 
+    # argparse exits are normal, not crashes.
+    for args, expected in [(["--help"], 0), (["--bogus"], 2), (["--port", "abc"], 2)]:
+        result = subprocess.run([sys.executable, ENGINE, *args], capture_output=True, text=True)
+        check("CLI %s exits %d without CRASH" % (" ".join(args), expected),
+              result.returncode == expected and "CRASH:" not in result.stderr,
+              "code %s; stderr %s" % (result.returncode, result.stderr))
+
+    # Unexpected exceptions must still be reported as crashes.
+    probe = ("import argparse, runpy, sys; from unittest.mock import patch; "
+             "p = patch.object(argparse.ArgumentParser, 'parse_args', "
+             "side_effect=RuntimeError('synthetic parser failure')); "
+             "p.start(); runpy.run_path(sys.argv[1], run_name='__main__')")
+    result = subprocess.run([sys.executable, "-c", probe, ENGINE], capture_output=True, text=True)
+    check("unexpected parser exception exits 4 with CRASH",
+          result.returncode == 4 and "CRASH: RuntimeError: synthetic parser failure" in result.stderr,
+          "code %s; stderr %s" % (result.returncode, result.stderr))
+
     # --- 8. Native absolute paths keep this valid on Windows Python 3.13+ too.
     entry = os.path.abspath(os.path.join(tmp, "isolated", "node_modules", "@sjawhar", "whatsapp-mcp", "dist", "index.js"))
     global_entry = os.path.abspath(os.path.join(tmp, "global", "node_modules", "@sjawhar", "whatsapp-mcp", "dist", "index.js"))
