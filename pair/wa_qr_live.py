@@ -40,6 +40,7 @@ Part of https://github.com/tonydzi/whatsapp-mcp-kit -- MIT.
 import argparse
 import datetime as dt
 import functools
+import glob
 import http.server
 import json
 import os
@@ -49,6 +50,7 @@ import shutil
 import socketserver
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 
@@ -97,6 +99,7 @@ def _auth_dir():
 VENDOR_DIR = _find_vendor_dir()
 VENDOR_ENTRY = os.path.join(VENDOR_DIR, "dist", "index.js")
 VENDOR_PATCH_FILE = os.path.join(VENDOR_DIR, "dist", "whatsapp.js")
+PATCH_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "patches")
 AUTH_DIR = _auth_dir()
 CREDS = os.path.join(AUTH_DIR, "creds.json")
 WORK = os.environ.get("WA_QR_WORK_DIR") or os.path.join(HOME, ".whatsapp-mcp-kit")
@@ -143,9 +146,14 @@ def vendor_ok():
     if not os.path.exists(VENDOR_ENTRY):
         problems.append("server not found: %s (npm i -g @sjawhar/whatsapp-mcp, or set "
                         "WHATSAPP_MCP_DIR)" % VENDOR_ENTRY)
-    elif "QR_RAW_BEGIN" not in _read(VENDOR_PATCH_FILE):
-        problems.append("QR_RAW patch missing from dist/whatsapp.js (any npm update wipes "
-                        "it) -> run with --heal-patch")
+    else:
+        src = _read(VENDOR_PATCH_FILE)
+        if "QR_RAW_BEGIN" not in src:
+            problems.append("QR_RAW patch missing from dist/whatsapp.js (any npm update wipes "
+                            "it) -> run with --heal-patch")
+        if "isPlaceholder" not in src:
+            problems.append("group-name patch (0002) missing from dist/whatsapp.js (groups show "
+                            "as numbers) -> run with --heal-patch")
     try:
         import qrcode  # noqa: F401
     except Exception:
@@ -280,29 +288,72 @@ def hard_kill(pid):
               % (pid, type(e).__name__, e), file=sys.stderr)
 
 
-def heal_patch():
-    """Restore the raw-QR print in the server. Without it the code is only ever emitted
-    as terminal ASCII art, which most phones cannot read off a Windows console.
+def _git_apply(args, patch, cwd):
+    """Run `git apply <args> <patch>` in cwd. Returns (ok, stderr text). git apply works on a
+    plain folder, which is what an npm install is (patches/README.md)."""
+    try:
+        r = subprocess.run(["git", "apply"] + args + [patch], cwd=cwd,
+                           capture_output=True, text=True, timeout=60)
+    except Exception as e:
+        return False, "%s: %s" % (type(e).__name__, e)
+    return r.returncode == 0, (r.stderr or "").strip()
 
-    Returns (ok, message). The caller turns `ok` into the exit code -- a repair tool that
-    exits 0 after repairing nothing is exactly the false silence this kit is about.
+
+def heal_patch():
+    """Re-apply every patches/*.patch (filename order) to the installed server.
+
+    Each patch is classified: already applied (`git apply --check --reverse` passes),
+    applied now (`--check` passes, then apply), or CONFLICT (neither). All of it is done
+    on a temporary copy first; the real file is written only when no patch conflicts, so
+    a conflict leaves it untouched. A `.bak-prepatch` backup is made before that write.
+
+    Returns (ok, message); the message lists every patch with its outcome. The caller turns
+    `ok` into the exit code -- a repair tool that exits 0 after repairing nothing is exactly
+    the false silence this kit is about.
     """
-    src = _read(VENDOR_PATCH_FILE)
-    if not src:
+    if not os.path.isfile(VENDOR_PATCH_FILE):
         return False, "file not found: " + VENDOR_PATCH_FILE
-    if "QR_RAW_BEGIN" in src:
-        return True, "patch already in place"
-    anchor = "qrcode.generate("
-    if anchor not in src:
-        return False, ("insertion point (%s) not found -- the server changed; patch by hand: "
-                       'console.error("QR_RAW_BEGIN"+qr+"QR_RAW_END")' % anchor)
-    shutil.copyfile(VENDOR_PATCH_FILE, VENDOR_PATCH_FILE + ".bak-prepatch")
-    src = src.replace(anchor, 'console.error("QR_RAW_BEGIN"+qr+"QR_RAW_END");' + anchor, 1)
-    with open(VENDOR_PATCH_FILE, "w", encoding="utf-8") as f:
-        f.write(src)
-    if "QR_RAW_BEGIN" not in _read(VENDOR_PATCH_FILE):     # prove it, don't assume it
-        return False, "write went through but the patch is not in the file -- check permissions"
-    return True, "patch restored (backup next to it: .bak-prepatch)"
+    patches = sorted(glob.glob(os.path.join(PATCH_DIR, "*.patch")))
+    if not patches:
+        return False, "no patches found in " + PATCH_DIR
+    if not shutil.which("git"):
+        return False, "git is not in PATH (needed for `git apply`)"
+    lines, conflicts, changed = [], 0, False
+    work = tempfile.mkdtemp(prefix="wa_heal_")
+    try:
+        staged = os.path.join(work, "dist", "whatsapp.js")   # the layout the patches target
+        os.makedirs(os.path.dirname(staged))
+        shutil.copyfile(VENDOR_PATCH_FILE, staged)
+        for patch in patches:
+            name = os.path.basename(patch)
+            if _git_apply(["--check", "--reverse"], patch, work)[0]:
+                lines.append("%s: already applied" % name)
+                continue
+            ok, why = _git_apply(["--check"], patch, work)
+            if ok:
+                ok, why = _git_apply([], patch, work)
+            if ok:
+                changed = True
+                lines.append("%s: applied now" % name)
+            else:
+                conflicts += 1
+                lines.append("%s: CONFLICT, not applied -- %s" % (name, why.splitlines()[0] if why else "git apply failed"))
+        if conflicts:
+            lines = [l.replace(": applied now", ": applies cleanly, NOT written") for l in lines]
+            lines.append("%d patch(es) conflict; %s left untouched -- re-apply by hand "
+                         "(patches/README.md)" % (conflicts, VENDOR_PATCH_FILE))
+            return False, "\n".join(lines)
+        if changed:
+            shutil.copyfile(VENDOR_PATCH_FILE, VENDOR_PATCH_FILE + ".bak-prepatch")
+            shutil.copyfile(staged, VENDOR_PATCH_FILE)
+            with open(staged, "rb") as want, open(VENDOR_PATCH_FILE, "rb") as got:
+                if want.read() != got.read():          # prove it, don't assume it
+                    return False, "\n".join(lines + ["write went through but the file differs "
+                                                     "from the patched copy -- check permissions"])
+            lines.append("backup next to it: .bak-prepatch")
+        return True, "\n".join(lines)
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
 
 
 # ---------------------------------------------------------------- page

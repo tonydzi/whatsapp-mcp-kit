@@ -33,7 +33,7 @@ If `npm ls -g @sjawhar/whatsapp-mcp` reports something newer than 2.4.0, try `gi
 
 ## They do not survive updates
 
-`npm update` / reinstall replaces `dist/`, silently. After any update: pairing stops working (no `QR_RAW_BEGIN` in the log) and groups turn back into numbers. Re-apply, or run `python ../pair/wa_qr_live.py --heal-patch` for 0001.
+`npm update` / reinstall replaces `dist/`, silently. After any update: pairing stops working (no `QR_RAW_BEGIN` in the log) and groups turn back into numbers. Re-apply, or run `python ../pair/wa_qr_live.py --heal-patch`, which re-applies every patch here with `git apply` and prints the state of each (applied now, already applied, or conflict). It writes nothing if any patch conflicts.
 
 ## Provenance
 
