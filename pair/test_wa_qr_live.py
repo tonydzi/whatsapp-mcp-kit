@@ -138,15 +138,18 @@ def main():
         f.write("QRC.generate(qr)")               # both patches absent
     probs = w.vendor_ok()
     check("QR patch wiped -> problem named", any("QR_RAW" in p for p in probs))
-    check("group patch wiped -> problem named", any("0002" in p for p in probs))
+    check("group patch wiped -> not a pairing blocker", not any("0002" in p for p in probs))
+    check("group patch wiped -> --check note names it", any("0002" in n for n in w.vendor_notes()))
     with open(w.VENDOR_PATCH_FILE, "w", encoding="utf-8") as f:
         f.write('console.error("QR_RAW_BEGIN"+qr+"QR_RAW_END");QRC.generate(qr)')
     probs = w.vendor_ok()
     check("QR patch present -> silent about it", not any("QR_RAW" in p for p in probs))
-    check("0002 still missing -> --check says so", any("0002" in p for p in probs))
+    check("0002 still missing -> pairing is not blocked", probs == [] or not any("patch" in p for p in probs))
+    check("0002 still missing -> --check note says so", any("0002" in n for n in w.vendor_notes()))
     with open(w.VENDOR_PATCH_FILE, "w", encoding="utf-8") as f:
         f.write('console.error("QR_RAW_BEGIN"+qr+"QR_RAW_END");const isPlaceholder = 1;')
-    check("both patches present -> silent about patches", not any("patch" in p for p in w.vendor_ok()))
+    check("both patches present -> silent about patches",
+          not any("patch" in p for p in w.vendor_ok()) and w.vendor_notes() == [])
 
     # --- 3b. heal_patch applies EVERY patches/*.patch against the real upstream shape, is
     # idempotent, and REPORTS FAILURE. A repair tool that says "ok" after repairing nothing
@@ -184,7 +187,8 @@ def main():
     check("second heal-patch: ok, both already applied, file unchanged",
           ok and msg.count("already applied") == 2 and "applied now" not in msg
           and slurp(w.VENDOR_PATCH_FILE) == after_first, msg)
-    check("healed file passes --check's patch diagnosis", not any("patch" in p for p in w.vendor_ok()))
+    check("healed file passes --check's patch diagnosis",
+          not any("patch" in p for p in w.vendor_ok()) and w.vendor_notes() == [])
 
     only1 = UPSTREAM_V240.replace(
         "function printQrToStderr(qr) {\n",
@@ -233,6 +237,15 @@ def main():
     with patch.object(w, "PATCH_DIR", os.path.join(tmp, "no-patches-here")):
         _, w.VENDOR_PATCH_FILE = server_dir("no-patch-dir", UPSTREAM_V240)
         check("no patches found -> FAILURE, not a silent success", w.heal_patch()[0] is False)
+
+    import shutil
+    bracket = os.path.join(tmp, "kit[3]", "patches")     # glob metacharacters in the checkout path
+    shutil.copytree(w.PATCH_DIR, bracket)
+    with patch.object(w, "PATCH_DIR", bracket):
+        _, w.VENDOR_PATCH_FILE = server_dir("bracket-dir", UPSTREAM_V240)
+        ok, msg = w.heal_patch()
+        check("checkout path with glob characters: patches still found and applied",
+              ok and msg.count("applied now") == 2, msg)
 
     d6, _ = server_dir("cli", UPSTREAM_V240)
     rc1, out1 = heal_cli(d6)

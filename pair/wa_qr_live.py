@@ -151,9 +151,6 @@ def vendor_ok():
         if "QR_RAW_BEGIN" not in src:
             problems.append("QR_RAW patch missing from dist/whatsapp.js (any npm update wipes "
                             "it) -> run with --heal-patch")
-        if "isPlaceholder" not in src:
-            problems.append("group-name patch (0002) missing from dist/whatsapp.js (groups show "
-                            "as numbers) -> run with --heal-patch")
     try:
         import qrcode  # noqa: F401
     except Exception:
@@ -161,6 +158,14 @@ def vendor_ok():
     if not shutil.which("node"):
         problems.append("node is not in PATH")
     return problems
+
+
+def vendor_notes():
+    """Diagnostics that do not gate pairing: a missing group-name patch only affects chat names."""
+    if os.path.exists(VENDOR_ENTRY) and "isPlaceholder" not in _read(VENDOR_PATCH_FILE):
+        return ["group-name patch (0002) missing from dist/whatsapp.js (groups show as numbers; "
+                "pairing still works) -> run with --heal-patch"]
+    return []
 
 
 def _process_cwd(pid):
@@ -317,7 +322,7 @@ def heal_patch():
     """
     if not os.path.isfile(VENDOR_PATCH_FILE):
         return False, "file not found: " + VENDOR_PATCH_FILE
-    patches = sorted(glob.glob(os.path.join(PATCH_DIR, "*.patch")))
+    patches = sorted(glob.glob(os.path.join(glob.escape(PATCH_DIR), "*.patch")))
     if not patches:
         return False, "no patches found in " + PATCH_DIR
     if not shutil.which("git"):
@@ -584,6 +589,9 @@ def check():
     print("server dir      : %s" % (VENDOR_DIR or "<not found>"))
     probs = vendor_ok()
     print("environment     : " + ("ok" if not probs else "; ".join(probs)))
+    notes = vendor_notes()
+    if notes:
+        print("note            : " + "; ".join(notes))
     nodes = live_nodes()
     print("live clients    : " + ("UNKNOWN (inventory failed)" if nodes is None else
           "%d%s" % (len(nodes), (" (pids %s)" % [p for p, _ in nodes]) if nodes else "")))
