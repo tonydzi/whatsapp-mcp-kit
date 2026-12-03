@@ -291,8 +291,12 @@ def hard_kill(pid):
 def _git_apply(args, patch, cwd):
     """Run `git apply <args> <patch>` in cwd. Returns (ok, stderr text). git apply works on a
     plain folder, which is what an npm install is (patches/README.md)."""
+    # cwd is a scratch dir: stop git from discovering an enclosing repository (a TMPDIR inside
+    # a worktree), where `git apply` silently ignores paths outside the subdirectory.
+    env = {k: v for k, v in os.environ.items() if k not in ("GIT_DIR", "GIT_WORK_TREE")}
+    env["GIT_CEILING_DIRECTORIES"] = os.path.dirname(os.path.abspath(cwd))
     try:
-        r = subprocess.run(["git", "apply"] + args + [patch], cwd=cwd,
+        r = subprocess.run(["git", "apply"] + args + [patch], cwd=cwd, env=env,
                            capture_output=True, text=True, timeout=60)
     except Exception as e:
         return False, "%s: %s" % (type(e).__name__, e)

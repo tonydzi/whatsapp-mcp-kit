@@ -216,6 +216,18 @@ def main():
           w.heal_patch()[0] == ("isPlaceholder" in slurp(w.VENDOR_PATCH_FILE).decode("utf-8")
                                 and "QR_RAW_BEGIN" in slurp(w.VENDOR_PATCH_FILE).decode("utf-8")))
 
+    # TMPDIR inside a git worktree: git apply must not adopt that repo (it would ignore paths
+    # outside the subdirectory and call a missing patch "already applied").
+    enclosing = os.path.join(tmp, "enclosing-repo")
+    os.makedirs(enclosing)
+    subprocess.run(["git", "init", "-q", enclosing], capture_output=True)
+    _, w.VENDOR_PATCH_FILE = server_dir("in-repo-tmp", UPSTREAM_V240)
+    with patch.object(tempfile, "tempdir", enclosing):
+        ok, msg = w.heal_patch()
+    healed = slurp(w.VENDOR_PATCH_FILE).decode("utf-8")
+    check("TMPDIR inside a git repo: both patches really applied",
+          ok and "QR_RAW_BEGIN" in healed and "isPlaceholder" in healed and msg.count("applied now") == 2, msg)
+
     w.VENDOR_PATCH_FILE = os.path.join(tmp, "does-not-exist.js")
     check("missing file -> heal-patch reports FAILURE", w.heal_patch()[0] is False)
     with patch.object(w, "PATCH_DIR", os.path.join(tmp, "no-patches-here")):
