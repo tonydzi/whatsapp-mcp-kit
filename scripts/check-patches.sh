@@ -8,6 +8,7 @@
 # Exit 0 only if every patch is applied. Fix with: bash scripts/install.sh
 # Nothing in the install is modified; checks run on a temporary copy of the patched files.
 set -u
+unset GIT_DIR GIT_WORK_TREE
 
 kit_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 server_dir="${WHATSAPP_MCP_KIT_SERVER:-$HOME/.whatsapp-mcp-kit/server}"

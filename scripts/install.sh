@@ -8,6 +8,7 @@
 # (a private npm prefix, so `npm update -g` never touches it).
 # Needs node >= 18, npm, git and network (first run only). Exit non-zero on any failed step.
 set -eu
+unset GIT_DIR GIT_WORK_TREE
 
 VERSION="2.4.0"
 kit_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -34,6 +35,14 @@ if printf '%s\n' "$check_out" | grep -q '^CONFLICT'; then
   printf '%s\n' "$check_out" >&2
   echo "a patch conflicts with the installed files; nothing was changed. Delete $pkg_dir and run this script again to reinstall $VERSION." >&2
   exit 1
+fi
+
+# A relative TMPDIR would change meaning after the cd below, and the final
+# check-patches.sh would then fail to create its temp dir (exit 2).
+if [ -n "${TMPDIR:-}" ]; then
+  mkdir -p "$TMPDIR"
+  TMPDIR="$(cd "$TMPDIR" && pwd -P)"
+  export TMPDIR
 fi
 
 cd "$pkg_dir"
