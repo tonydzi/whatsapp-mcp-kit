@@ -16,6 +16,7 @@ Two regressions are pinned here forever, both paid for in the field:
 
 Run: python test_wa_qr_live.py   (exit 0 = all green)
 """
+import importlib.util
 import json
 import os
 import shlex
@@ -295,9 +296,13 @@ def main():
     check("page explains the pause", "s.note" in open(w.PAGE, encoding="utf-8").read())
 
     # --- 7. REGRESSION (2026-08-05 morning): a clean exit is not painted as a crash
-    rc = subprocess.run([sys.executable, ENGINE, "--selftest"], capture_output=True, text=True)
-    check("selftest exits 0, not 4", rc.returncode == 0,
-          "code %s -- the crash guard is swallowing SystemExit again" % rc.returncode)
+    if importlib.util.find_spec("qrcode") is None or importlib.util.find_spec("PIL") is None:
+        check("selftest exits 0, not 4", False,
+              "qrcode/pillow not installed: pip install qrcode pillow")
+    else:
+        rc = subprocess.run([sys.executable, ENGINE, "--selftest"], capture_output=True, text=True)
+        check("selftest exits 0, not 4", rc.returncode == 0,
+              "code %s -- the crash guard is swallowing SystemExit again" % rc.returncode)
     rc2 = subprocess.run([sys.executable, ENGINE, "--check"], capture_output=True, text=True)
     check("check exits meaningfully (0/1), not 4", rc2.returncode in (0, 1),
           "code %s" % rc2.returncode)
