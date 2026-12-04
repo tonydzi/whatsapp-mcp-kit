@@ -37,6 +37,51 @@ except Exception:
 os.environ.setdefault("WA_QR_WORK_DIR", tempfile.mkdtemp(prefix="wa_qr_selftest_"))
 import wa_qr_live as w  # noqa: E402
 
+# Real upstream shape (@sjawhar/whatsapp-mcp 2.4.0, dist/whatsapp.js), cut down to the two
+# regions the patches touch plus filler. Lines are verbatim from the npm tarball; note
+# `QRC.generate(` (qrcode-terminal imported as QRC), not `qrcode.generate(`.
+UPSTREAM_V240 = """\
+export async function getChats(limit = 20) {
+    await connectionReady;
+    return db.getChats(limit);
+}
+export async function getChat(jid) {
+    await connectionReady;
+    const normalJid = toJid(jid);
+    const chat = db.getChat(normalJid);
+    // Resolve name if missing
+    if (chat && !chat.name) {
+        const name = await resolveChatName(normalJid);
+        if (name)
+            chat.name = name;
+    }
+    return chat;
+}
+export async function getMessages(jid, limit = 50) {
+    await connectionReady;
+    return db.getMessages(toJid(jid), limit);
+}
+function extensionFromMime(mime) {
+    const map = {
+        "image/jpeg": "jpg",
+    };
+    return map[mime] || mime.split("/").pop()?.replace(/[^a-z0-9]/g, "") || "bin";
+}
+// \u2500\u2500\u2500 QR Code Rendering \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500
+function printQrToStderr(qr) {
+    // @ts-ignore - qrcode-terminal has no types
+    import("qrcode-terminal").then((mod) => {
+        const QRC = mod.default || mod;
+        QRC.generate(qr, { small: true }, (code) => {
+            console.error(code);
+        });
+    }).catch(() => {
+        console.error("QR Data (copy to a QR code generator):");
+        console.error(qr);
+    });
+}
+//# sourceMappingURL=whatsapp.js.map"""
+
 FAILS, RAN = [], []
 
 
@@ -90,27 +135,124 @@ def main():
     check("no server -> problem named", any("server not found" in p for p in w.vendor_ok()))
     open(w.VENDOR_ENTRY, "w").close()
     with open(w.VENDOR_PATCH_FILE, "w", encoding="utf-8") as f:
-        f.write("qrcode.generate(qr)")           # patch absent
-    check("patch wiped -> problem named", any("patch" in p for p in w.vendor_ok()))
+        f.write("QRC.generate(qr)")               # both patches absent
+    probs = w.vendor_ok()
+    check("QR patch wiped -> problem named", any("QR_RAW" in p for p in probs))
+    check("group patch wiped -> not a pairing blocker", not any("0002" in p for p in probs))
+    check("group patch wiped -> --check note names it", any("0002" in n for n in w.vendor_notes()))
     with open(w.VENDOR_PATCH_FILE, "w", encoding="utf-8") as f:
-        f.write('console.error("QR_RAW_BEGIN"+qr+"QR_RAW_END");qrcode.generate(qr)')
-    check("patch present -> silent about it", not any("patch" in p for p in w.vendor_ok()))
+        f.write('console.error("QR_RAW_BEGIN"+qr+"QR_RAW_END");QRC.generate(qr)')
+    probs = w.vendor_ok()
+    check("QR patch present -> silent about it", not any("QR_RAW" in p for p in probs))
+    check("0002 still missing -> pairing is not blocked", probs == [] or not any("patch" in p for p in probs))
+    check("0002 still missing -> --check note says so", any("0002" in n for n in w.vendor_notes()))
+    with open(w.VENDOR_PATCH_FILE, "w", encoding="utf-8") as f:
+        f.write('console.error("QR_RAW_BEGIN"+qr+"QR_RAW_END");const isPlaceholder = 1;')
+    check("both patches present -> silent about patches",
+          not any("patch" in p for p in w.vendor_ok()) and w.vendor_notes() == [])
 
-    # --- 3b. heal_patch inserts the raw print, is idempotent, and REPORTS FAILURE.
-    # A repair tool that says "ok" after repairing nothing is the false silence this
-    # kit exists to kill (panel finding, 2026-08-10).
-    with open(w.VENDOR_PATCH_FILE, "w", encoding="utf-8") as f:
-        f.write("qrcode.generate(qr)")
+    # --- 3b. heal_patch applies EVERY patches/*.patch against the real upstream shape, is
+    # idempotent, and REPORTS FAILURE. A repair tool that says "ok" after repairing nothing
+    # is the false silence this kit exists to kill (panel finding, 2026-08-10). The first
+    # version only knew `qrcode.generate(`; upstream v2.4.0 writes `QRC.generate(`, so it
+    # failed on the real file and the tests (which used a fake literal) never noticed.
+    def server_dir(name, text):
+        d = os.path.join(tmp, name)
+        os.makedirs(os.path.join(d, "dist"))
+        target = os.path.join(d, "dist", "whatsapp.js")
+        with open(target, "w", encoding="utf-8", newline="") as f:
+            f.write(text)
+        return d, target
+
+    def slurp(path):
+        with open(path, "rb") as f:
+            return f.read()
+
+    def heal_cli(d):
+        r = subprocess.run([sys.executable, ENGINE, "--heal-patch"], capture_output=True,
+                           text=True, env=dict(os.environ, WHATSAPP_MCP_DIR=d))
+        return r.returncode, r.stdout
+
+    p1, p2 = "0001-qr-raw-to-stderr.patch", "0002-group-subject-resolve.patch"
+    d1, w.VENDOR_PATCH_FILE = server_dir("upstream", UPSTREAM_V240)
+    healed_in = slurp(w.VENDOR_PATCH_FILE)
     ok, msg = w.heal_patch()
-    healed = open(w.VENDOR_PATCH_FILE, encoding="utf-8").read()
-    check("heal-patch inserts QR_RAW", ok and "QR_RAW_BEGIN" in healed, msg)
-    check("heal-patch is idempotent", w.heal_patch() == (True, "patch already in place"))
-    with open(w.VENDOR_PATCH_FILE, "w", encoding="utf-8") as f:
-        f.write("some server code with no anchor at all")
-    ok2, msg2 = w.heal_patch()
-    check("no anchor -> heal-patch reports FAILURE", ok2 is False, msg2)
+    healed = slurp(w.VENDOR_PATCH_FILE).decode("utf-8")
+    check("heal-patch on real upstream shape succeeds", ok, msg)
+    check("heal-patch applies 0001 (QR_RAW)", "QR_RAW_BEGIN" in healed and p1 + ": applied now" in msg, msg)
+    check("heal-patch applies 0002 (group names)", "isPlaceholder" in healed and p2 + ": applied now" in msg, msg)
+    check("heal-patch keeps the pre-patch backup", slurp(w.VENDOR_PATCH_FILE + ".bak-prepatch") == healed_in)
+    after_first = slurp(w.VENDOR_PATCH_FILE)
+    ok, msg = w.heal_patch()
+    check("second heal-patch: ok, both already applied, file unchanged",
+          ok and msg.count("already applied") == 2 and "applied now" not in msg
+          and slurp(w.VENDOR_PATCH_FILE) == after_first, msg)
+    check("healed file passes --check's patch diagnosis",
+          not any("patch" in p for p in w.vendor_ok()) and w.vendor_notes() == [])
+
+    only1 = UPSTREAM_V240.replace(
+        "function printQrToStderr(qr) {\n",
+        'function printQrToStderr(qr) {\n    console.error("QR_RAW_BEGIN" + qr + "QR_RAW_END");\n', 1)
+    _, w.VENDOR_PATCH_FILE = server_dir("only-0001", only1)
+    ok, msg = w.heal_patch()
+    check("0002 missing: it alone is applied, 0001 reported as already there",
+          ok and p1 + ": already applied" in msg and p2 + ": applied now" in msg
+          and "isPlaceholder" in slurp(w.VENDOR_PATCH_FILE).decode("utf-8"), msg)
+
+    drifted = UPSTREAM_V240.replace("// Resolve name if missing", "// Resolve the name lazily")
+    d3, w.VENDOR_PATCH_FILE = server_dir("conflict", drifted)
+    before = slurp(w.VENDOR_PATCH_FILE)
+    ok, msg = w.heal_patch()
+    check("conflict -> FAILURE naming the patch", ok is False and p2 + ": CONFLICT" in msg
+          and p1 + ": applies cleanly, NOT written" in msg and "applied now" not in msg, msg)
+    check("conflict leaves the file byte-identical, no backup",
+          slurp(w.VENDOR_PATCH_FILE) == before and not os.path.exists(w.VENDOR_PATCH_FILE + ".bak-prepatch"))
+    rc_c, _ = heal_cli(d3)
+    check("conflicting heal-patch exits 3", rc_c == 3, "code %s" % rc_c)
+
+    d4, w.VENDOR_PATCH_FILE = server_dir("legacy-fake", "qrcode.generate(qr)")
+    ok, msg = w.heal_patch()
+    check("unrecognisable server -> heal-patch reports FAILURE", ok is False, msg)
+    check("unrecognisable server stays untouched", slurp(w.VENDOR_PATCH_FILE) == b"qrcode.generate(qr)")
+
+    d5, w.VENDOR_PATCH_FILE = server_dir("crlf", UPSTREAM_V240.replace("\n", "\r\n"))
+    check("CRLF file is never reported healed unless patches are present",
+          w.heal_patch()[0] == ("isPlaceholder" in slurp(w.VENDOR_PATCH_FILE).decode("utf-8")
+                                and "QR_RAW_BEGIN" in slurp(w.VENDOR_PATCH_FILE).decode("utf-8")))
+
+    # TMPDIR inside a git worktree: git apply must not adopt that repo (it would ignore paths
+    # outside the subdirectory and call a missing patch "already applied").
+    enclosing = os.path.join(tmp, "enclosing-repo")
+    os.makedirs(enclosing)
+    subprocess.run(["git", "init", "-q", enclosing], capture_output=True)
+    _, w.VENDOR_PATCH_FILE = server_dir("in-repo-tmp", UPSTREAM_V240)
+    with patch.object(tempfile, "tempdir", enclosing):
+        ok, msg = w.heal_patch()
+    healed = slurp(w.VENDOR_PATCH_FILE).decode("utf-8")
+    check("TMPDIR inside a git repo: both patches really applied",
+          ok and "QR_RAW_BEGIN" in healed and "isPlaceholder" in healed and msg.count("applied now") == 2, msg)
+
     w.VENDOR_PATCH_FILE = os.path.join(tmp, "does-not-exist.js")
     check("missing file -> heal-patch reports FAILURE", w.heal_patch()[0] is False)
+    with patch.object(w, "PATCH_DIR", os.path.join(tmp, "no-patches-here")):
+        _, w.VENDOR_PATCH_FILE = server_dir("no-patch-dir", UPSTREAM_V240)
+        check("no patches found -> FAILURE, not a silent success", w.heal_patch()[0] is False)
+
+    import shutil
+    bracket = os.path.join(tmp, "kit[3]", "patches")     # glob metacharacters in the checkout path
+    shutil.copytree(w.PATCH_DIR, bracket)
+    with patch.object(w, "PATCH_DIR", bracket):
+        _, w.VENDOR_PATCH_FILE = server_dir("bracket-dir", UPSTREAM_V240)
+        ok, msg = w.heal_patch()
+        check("checkout path with glob characters: patches still found and applied",
+              ok and msg.count("applied now") == 2, msg)
+
+    d6, _ = server_dir("cli", UPSTREAM_V240)
+    rc1, out1 = heal_cli(d6)
+    rc2, out2 = heal_cli(d6)
+    check("CLI: heal-patch on upstream shape exits 0 and names both patches",
+          rc1 == 0 and p1 in out1 and p2 in out1, "code %s: %s" % (rc1, out1))
+    check("CLI: second run exits 0, both already applied", rc2 == 0 and out2.count("already applied") == 2, out2)
     rc_heal = subprocess.run([sys.executable, ENGINE, "--heal-patch"],
                              capture_output=True, text=True,
                              env=dict(os.environ, WHATSAPP_MCP_DIR=os.path.join(tmp, "nope")))

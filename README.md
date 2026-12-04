@@ -48,7 +48,7 @@ Offline checks (no phone, no network, safe to run):
 python pair/wa_qr_live.py --selftest
 python pair/test_wa_qr_live.py
 ```
-Expected: `SELFTEST PASS` and `ALL GREEN (52 checks)`, both exit 0 (run here: matched). These prove only the QR helper's logic; they pass with no WhatsApp linked, so they are not the install check. The live proof below is.
+Expected: `SELFTEST PASS` and `ALL GREEN (76 checks)`, both exit 0 (run here: matched). These prove only the QR helper's logic; they pass with no WhatsApp linked, so they are not the install check. The live proof below is.
 Live proof: the human sends a fresh unique word to a chat they chose, and both clients read exactly that word back, again after a controlled restart of your own owner service. A port, cached profile, old chat list or exit 0 is not proof. Report static, configured, paired, live read, live send and recipient acknowledgement separately.
 
 ### Uninstall / rollback
