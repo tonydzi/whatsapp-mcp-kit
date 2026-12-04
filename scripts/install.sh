@@ -12,11 +12,20 @@ set -eu
 VERSION="2.4.0"
 kit_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 server_dir="${WHATSAPP_MCP_KIT_SERVER:-$HOME/.whatsapp-mcp-kit/server}"
+mkdir -p "$server_dir"
+server_dir="$(cd "$server_dir" && pwd)"   # absolute, so the later `cd` cannot change its meaning
+export WHATSAPP_MCP_KIT_SERVER="$server_dir"
 pkg_dir="$server_dir/node_modules/@sjawhar/whatsapp-mcp"
 
-mkdir -p "$server_dir"
 if [ ! -f "$pkg_dir/package.json" ] || ! grep -q "\"version\": \"$VERSION\"" "$pkg_dir/package.json"; then
   npm install --prefix "$server_dir" "@sjawhar/whatsapp-mcp@$VERSION" --save-exact
+fi
+
+# Refuse to touch anything if a patch cannot apply (a half-patched tree is worse than none).
+if bash "$kit_dir/scripts/check-patches.sh" 2>/dev/null | grep -q '^CONFLICT'; then
+  bash "$kit_dir/scripts/check-patches.sh" || true
+  echo "a patch conflicts with the installed files; nothing was changed. Reinstall the package folder and run again." >&2
+  exit 1
 fi
 
 cd "$pkg_dir"

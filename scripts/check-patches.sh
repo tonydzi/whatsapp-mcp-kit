@@ -11,23 +11,24 @@ set -u
 
 kit_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 server_dir="${WHATSAPP_MCP_KIT_SERVER:-$HOME/.whatsapp-mcp-kit/server}"
+[ -d "$server_dir" ] && server_dir="$(cd "$server_dir" && pwd)"
 pkg_dir="$server_dir/node_modules/@sjawhar/whatsapp-mcp"
 
 [ -d "$pkg_dir" ] || { echo "no server install at $pkg_dir; run: bash scripts/install.sh" >&2; exit 2; }
 
 tmp="$(mktemp -d)" || exit 2
 trap 'rm -rf "$tmp"' EXIT
-export GIT_CEILING_DIRECTORIES="$tmp"
+export GIT_CEILING_DIRECTORIES="$tmp"   # work happens in $tmp/w, so git never looks above $tmp
 
 # Copy only the files the patches touch.
 for p in "$kit_dir"/patches/*.patch; do
   sed -n 's|^+++ b/||p' "$p"
 done | sort -u | while read -r f; do
   [ -f "$pkg_dir/$f" ] || continue
-  mkdir -p "$tmp/$(dirname "$f")" && cp "$pkg_dir/$f" "$tmp/$f"
+  mkdir -p "$tmp/w/$(dirname "$f")" && cp "$pkg_dir/$f" "$tmp/w/$f"
 done
 
-cd "$tmp" || exit 2
+mkdir -p "$tmp/w" && cd "$tmp/w" || exit 2
 bad=0
 for p in "$kit_dir"/patches/*.patch; do
   name="$(basename "$p")"
