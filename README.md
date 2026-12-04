@@ -107,7 +107,7 @@ MIT (same as upstream). Upstream code is not vendored — we ship patches agains
 
 ---
 
-Part of the connector kit series by Palo Alto AI Research Lab — see also [`telegram-mcp-kit`](https://github.com/tonydzi/telegram-mcp-kit) and [`mcp-daemon-diet`](https://github.com/tonydzi/mcp-daemon-diet) (one shared MCP daemon per machine instead of a copy in every session; the recipe applies to this server too). Questions / broken step? Open an issue — we answer within 24h.
+Part of the connector kit series by Palo Alto AI Research Lab — see also [`telegram-mcp-kit`](https://github.com/tonydzi/telegram-mcp-kit) and [`mcp-daemon-diet`](https://github.com/tonydzi/mcp-daemon-diet) (one shared MCP daemon per machine instead of a copy in every session; the recipe applies to this server too). Questions / broken step? Open an issue — we answer within 48 hours.
 
 ## AI contributors
 
@@ -152,9 +152,10 @@ the rest. All stdlib-only Python, all free.
 We spend a lot of time answering other people's issues. It was fair to say out loud
 what we have not built ourselves:
 
-- [Add a phone-backup path for the full archive](https://github.com/tonydzi/whatsapp-mcp-kit/issues/1)
+- [Import WhatsApp "Export chat" text files into the server's messages table](https://github.com/tonydzi/whatsapp-mcp-kit/issues/1)
 - [Make the patches survive `npm update`](https://github.com/tonydzi/whatsapp-mcp-kit/issues/2)
 - [Extend `--heal-patch` beyond patch 0001](https://github.com/tonydzi/whatsapp-mcp-kit/issues/3)
+- [Add a supported phone-code pairing path: design and offline prototype](https://github.com/tonydzi/whatsapp-mcp-kit/issues/4)
 
 Issues labelled [`accepted`](https://github.com/tonydzi/whatsapp-mcp-kit/issues?q=is%3Aissue+is%3Aopen+label%3Aaccepted) are scoped, free to take, and nobody is on them.
 Comment **"claiming this"** — no permission needed — and it is yours for 7 days.

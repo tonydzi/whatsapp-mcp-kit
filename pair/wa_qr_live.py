@@ -34,7 +34,8 @@ TROUBLESHOOTING:
   * on Windows terminate()/kill() does not reliably kill a node child -> we use taskkill /F /T.
 
 Requires: python3 with `qrcode` + `pillow` (pip install qrcode pillow), node in PATH,
-and the WhatsApp MCP server installed (npm i -g @sjawhar/whatsapp-mcp).
+and the WhatsApp MCP server installed (npm install --save-exact @sjawhar/whatsapp-mcp@2.4.0,
+with WHATSAPP_MCP_DIR pointing to the package folder).
 Part of https://github.com/tonydzi/whatsapp-mcp-kit -- MIT.
 """
 import argparse
@@ -144,8 +145,8 @@ def _read(path):
 def vendor_ok():
     problems = []
     if not os.path.exists(VENDOR_ENTRY):
-        problems.append("server not found: %s (npm i -g @sjawhar/whatsapp-mcp, or set "
-                        "WHATSAPP_MCP_DIR)" % VENDOR_ENTRY)
+        problems.append("server not found: %s (install @sjawhar/whatsapp-mcp@2.4.0 with "
+                        "--save-exact and set WHATSAPP_MCP_DIR)" % VENDOR_ENTRY)
     else:
         src = _read(VENDOR_PATCH_FILE)
         if "QR_RAW_BEGIN" not in src:
