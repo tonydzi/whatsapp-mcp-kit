@@ -40,7 +40,9 @@ bash scripts/check-patches.sh   # read-only: applied / MISSING / CONFLICT per pa
 bash scripts/install.sh         # install 2.4.0 if absent, apply missing patches in order, verify; safe to re-run
 ```
 
-Or run `python ../pair/wa_qr_live.py --heal-patch` for 0001.
+`python ../pair/wa_qr_live.py --heal-patch` also re-applies every patch here with `git apply`.
+
+Offline test of the two scripts (no npm, no network): `bash scripts/test-patch-scripts.sh`.
 
 ## Provenance
 

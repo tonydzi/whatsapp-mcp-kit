@@ -18,6 +18,7 @@ pkg_dir="$server_dir/node_modules/@sjawhar/whatsapp-mcp"
 
 tmp="$(mktemp -d)" || exit 2
 trap 'rm -rf "$tmp"' EXIT
+tmp="$(cd "$tmp" && pwd -P)" || exit 2   # absolute: a relative TMPDIR makes the ceiling below useless
 export GIT_CEILING_DIRECTORIES="$tmp"   # work happens in $tmp/w, so git never looks above $tmp
 
 # Copy only the files the patches touch.

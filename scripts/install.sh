@@ -22,9 +22,17 @@ if [ ! -f "$pkg_dir/package.json" ] || ! grep -q "\"version\": \"$VERSION\"" "$p
 fi
 
 # Refuse to touch anything if a patch cannot apply (a half-patched tree is worse than none).
-if bash "$kit_dir/scripts/check-patches.sh" 2>/dev/null | grep -q '^CONFLICT'; then
-  bash "$kit_dir/scripts/check-patches.sh" || true
-  echo "a patch conflicts with the installed files; nothing was changed. Reinstall the package folder and run again." >&2
+# A checker that cannot run (exit 2, e.g. no writable TMPDIR) is not "no conflict": stop too.
+check_rc=0
+check_out="$(bash "$kit_dir/scripts/check-patches.sh" 2>&1)" || check_rc=$?
+if [ "$check_rc" -gt 1 ]; then
+  printf '%s\n' "$check_out" >&2
+  echo "the patch check could not run (exit $check_rc); nothing was changed." >&2
+  exit 1
+fi
+if printf '%s\n' "$check_out" | grep -q '^CONFLICT'; then
+  printf '%s\n' "$check_out" >&2
+  echo "a patch conflicts with the installed files; nothing was changed. Delete $pkg_dir and run this script again to reinstall $VERSION." >&2
   exit 1
 fi
 
