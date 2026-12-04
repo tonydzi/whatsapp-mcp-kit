@@ -27,14 +27,13 @@ A setup kit that lets an AI assistant (Claude Code, Codex or any MCP client) rea
 - First do a read-only inventory: existing WhatsApp MCP definitions in both clients (`claude mcp list`, `codex mcp list`), running processes, existing data folder, listening port. If a working install exists, use it and do not reinstall.
 
 ### Install
-From the runbook (`README.ru.md`, sections 2 to 4). Replace `<KIT_DIR>`, `<SERVER_DIR>` with folders you choose. `<MCP_DIR>` below means `<SERVER_DIR>/node_modules/@sjawhar/whatsapp-mcp`. In Windows PowerShell 5 run `mkdir` and `cd` as two separate lines (no `&&`):
+From the runbook (`README.ru.md`, sections 2 to 4). Replace `<KIT_DIR>` with a folder you choose. The install script puts the server in a private, pinned folder, `$HOME/.whatsapp-mcp-kit/server` (override with `WHATSAPP_MCP_KIT_SERVER`), so `npm update -g` never touches it. Below, `<SERVER_DIR>` is that folder and `<MCP_DIR>` means `<SERVER_DIR>/node_modules/@sjawhar/whatsapp-mcp` (the server entry is `<MCP_DIR>/dist/index.js`):
 ```bash
 git clone https://github.com/tonydzi/whatsapp-mcp-kit <KIT_DIR>
-mkdir <SERVER_DIR> && cd <SERVER_DIR>
-npm init -y
-npm install --save-exact @sjawhar/whatsapp-mcp@2.4.0
+bash <KIT_DIR>/scripts/install.sh        # npm install @sjawhar/whatsapp-mcp@2.4.0, apply both patches, verify; safe to re-run
+bash <KIT_DIR>/scripts/check-patches.sh  # read-only: applied / MISSING / CONFLICT per patch, exit 1 unless all applied
 ```
-Then, inside `<SERVER_DIR>/node_modules/@sjawhar/whatsapp-mcp`, run `git apply --check <KIT_DIR>/patches/0001-qr-raw-to-stderr.patch` and only then apply it (check patch 0002 separately). Make a Python venv in `<KIT_DIR>/.venv` and install `qrcode pillow` there. Do not run `npm update` and do not run the server with `--help`: some versions connect to WhatsApp at once.
+Run `check-patches.sh` from cron or before starting the server; if it reports `MISSING` (after a reinstall), run `install.sh` again. The scripts are for Linux and macOS (bash); on Windows run the commands from `patches/README.md` by hand. Make a Python venv in `<KIT_DIR>/.venv` and install `qrcode pillow` there. Do not run `npm update` and do not run the server with `--help`: some versions connect to WhatsApp at once.
 
 ### Configure
 - Private env values for the pairing step: `WHATSAPP_MCP_DIR` (installed package folder), `XDG_DATA_HOME` (private per-account data folder), `WA_QR_WORK_DIR` (temporary QR files).

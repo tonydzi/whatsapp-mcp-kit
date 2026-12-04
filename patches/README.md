@@ -1,6 +1,6 @@
 # patches/
 
-Two patches against **`@sjawhar/whatsapp-mcp` npm v2.4.0**, applied to the installed package (`$(npm root -g)/@sjawhar/whatsapp-mcp`). Both touch one file, `dist/whatsapp.js`.
+Two patches against **`@sjawhar/whatsapp-mcp` npm v2.4.0**, applied to the installed package (by `scripts/install.sh`, in `$HOME/.whatsapp-mcp-kit/server/node_modules/@sjawhar/whatsapp-mcp`). Both touch one file, `dist/whatsapp.js`.
 
 The install folder is not a git repository — `git apply` works there anyway, it patches the working tree:
 
@@ -33,7 +33,16 @@ If `npm ls -g @sjawhar/whatsapp-mcp` reports something newer than 2.4.0, try `gi
 
 ## They do not survive updates
 
-`npm update` / reinstall replaces `dist/`, silently. After any update: pairing stops working (no `QR_RAW_BEGIN` in the log) and groups turn back into numbers. Re-apply, or run `python ../pair/wa_qr_live.py --heal-patch`, which re-applies every patch here with `git apply` and prints the state of each (applied now, already applied, or conflict). It writes nothing if any patch conflicts.
+`npm update` / reinstall replaces `dist/`, silently. After any update: pairing stops working (no `QR_RAW_BEGIN` in the log) and groups turn back into numbers. The kit installs the server into a private folder (`$HOME/.whatsapp-mcp-kit/server`) so a global `npm update -g` cannot touch it, and two scripts cover the rest:
+
+```bash
+bash scripts/check-patches.sh   # read-only: applied / MISSING / CONFLICT per patch, exit 1 unless all applied
+bash scripts/install.sh         # install 2.4.0 if absent, apply missing patches in order, verify; safe to re-run
+```
+
+`python ../pair/wa_qr_live.py --heal-patch` also re-applies every patch here with `git apply`.
+
+Offline test of the two scripts (no npm, no network): `bash scripts/test-patch-scripts.sh`.
 
 ## Provenance
 
