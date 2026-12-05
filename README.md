@@ -44,6 +44,7 @@ Run `check-patches.sh` from cron or before starting the server; if it reports `M
 ### Verify
 Offline checks (no phone, no network, safe to run):
 ```bash
+pip install qrcode pillow
 python pair/wa_qr_live.py --selftest
 python pair/test_wa_qr_live.py
 ```
