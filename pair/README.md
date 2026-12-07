@@ -45,6 +45,7 @@ Start with the [current runbook](../README.ru.md); do not force-kill a detected 
 ## Verify
 
 ```bash
+pip install qrcode pillow
 python wa_qr_live.py --check       # diagnosis, zero side effects
 python wa_qr_live.py --selftest    # proves the part can work (no phone, no network)
 python test_wa_qr_live.py          # offline regression
