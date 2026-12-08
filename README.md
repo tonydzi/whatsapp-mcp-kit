@@ -101,6 +101,8 @@ Offline synthetic regression covers draft/invalid persisted state, QR parsing an
 
 Do not run remote prompts blindly or enter secrets in an agent conversation. Follow [pairing documentation](pair/README.md) with the selected package bytes. Phone errors can have several causes; expiry is one possible cause, not a diagnosis from the wording alone. History depth is not guaranteed: measure actual sync rather than assuming a complete archive.
 
+For chats the phone still has, [`archive/import_chat_export.py`](archive/README.md) imports WhatsApp's own **Export chat** text files into the same SQLite store. Text only, media appears as `<Media omitted>`, the server must be stopped while it runs, and decrypting a full phone backup is **not** covered. Re-running an import is idempotent.
+
 ## License
 
 MIT (same as upstream). Upstream code is not vendored — we ship patches against it and credit the original authors: [`sjawhar/whatsapp-mcp-2.0`](https://github.com/sjawhar/whatsapp-mcp-2.0), forked from `karlfoster/whatsapp-mcp-2.0`, built on [Baileys](https://github.com/WhiskeySockets/Baileys).
