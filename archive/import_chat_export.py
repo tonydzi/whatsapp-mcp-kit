@@ -54,20 +54,20 @@ _IOS = re.compile(
 _MAX_SENDER_LEN = 128
 
 # System lines that can contain ": " in their text but never name a sender.
-_SYSTEM_PREFIXES = (
-    "messages and calls are end-to-end encrypted",
-    "you ",
-    "tap ",
-    "your security code",
-    "missed voice call",
-    "missed video call",
-    "this message was deleted",
-    "the admin",
-    "changed the subject",
-    "changed this group's icon",
-    "created group",
-    "joined using this group",
-    "left",
+# These are anchored phrases, not broad prefixes: a contact called "Lefty",
+# "Tap Dance" or "The Admin" is a person, not a notice.
+_SYSTEM_PATTERNS = (
+    re.compile(r"messages and calls are end-to-end encrypted\b", re.I),
+    re.compile(r"you (?:joined|changed|created|added|were added|left|pinned|unpinned)\b", re.I),
+    re.compile(r"tap to learn more\b", re.I),
+    re.compile(r"your security code with .+ changed\b", re.I),
+    re.compile(r"missed (?:voice|video) call\b", re.I),
+    re.compile(r"this message was deleted$", re.I),
+    re.compile(r"the admin (?:added|removed|changed|pinned|unpinned)\b", re.I),
+    re.compile(r"changed the subject\b", re.I),
+    re.compile(r"changed this group's icon\b", re.I),
+    re.compile(r"created group\b", re.I),
+    re.compile(r"joined using this group\b", re.I),
 )
 
 _SQL_INSERT = """
@@ -142,7 +142,7 @@ def _split_sender(rest: str):
     name = sender.strip()
     if not name or len(name) > _MAX_SENDER_LEN:
         return None, rest
-    if name.lower().startswith(_SYSTEM_PREFIXES):
+    if any(pattern.match(name) for pattern in _SYSTEM_PATTERNS):
         return None, rest
     return name, body
 
