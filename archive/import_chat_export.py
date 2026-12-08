@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import os
 import re
 import sqlite3
 import sys
@@ -41,16 +42,33 @@ _INVISIBLE = "\u200e\u200f\ufeff\u202a\u202b\u202c"
 
 _ANDROID = re.compile(
     r"^(?P<date>\d{1,2}/\d{1,2}/\d{2,4}), "
-    r"(?P<time>\d{1,2}:\d{2}(?::\d{2})?(?: [AP]M)?) - (?P<rest>.*)$"
+    r"(?P<time>\d{1,2}:\d{2}(?::\d{2})?(?:[ \u202f\u00a0][AP]M)?) - (?P<rest>.*)$"
 )
 _IOS = re.compile(
     r"^\[(?P<date>\d{1,2}/\d{1,2}/\d{2,4}), "
-    r"(?P<time>\d{1,2}:\d{2}(?::\d{2})?(?: [AP]M)?)\] (?P<rest>.*)$"
+    r"(?P<time>\d{1,2}:\d{2}(?::\d{2})?(?:[ \u202f\u00a0][AP]M)?)\] (?P<rest>.*)$"
 )
 
-# Sender names longer than this are almost certainly a system line that
-# happens to contain ": " in its text (for example a URL).
-_MAX_SENDER_LEN = 64
+# A longer "sender" is a system line that happens to contain ": " (a URL, a
+# subject line), not a person. Real display names are far below this.
+_MAX_SENDER_LEN = 128
+
+# System lines that can contain ": " in their text but never name a sender.
+_SYSTEM_PREFIXES = (
+    "messages and calls are end-to-end encrypted",
+    "you ",
+    "tap ",
+    "your security code",
+    "missed voice call",
+    "missed video call",
+    "this message was deleted",
+    "the admin",
+    "changed the subject",
+    "changed this group's icon",
+    "created group",
+    "joined using this group",
+    "left",
+)
 
 _SQL_INSERT = """
 INSERT OR IGNORE INTO messages
@@ -58,11 +76,18 @@ INSERT OR IGNORE INTO messages
 VALUES (?, ?, ?, NULL, ?, 'text', ?, ?, 0, NULL)
 """
 
+# Re-importing with a corrected --me rewrites the attribution of rows that are
+# already there; new rows are counted separately, so idempotency still holds.
+_SQL_UPDATE_FROM_ME = """
+UPDATE messages SET from_me = ? WHERE chat_jid = ? AND id = ? AND from_me != ?
+"""
+
+# NULL + x is NULL in SQLite, so both sides are coalesced before MAX.
 _SQL_UPSERT_CHAT = """
 INSERT INTO chats (jid, name, conversation_ts, unread_count)
-VALUES (?, ?, ?, 0)
+VALUES (?, NULL, ?, 0)
 ON CONFLICT(jid) DO UPDATE SET
-    conversation_ts = MAX(COALESCE(excluded.conversation_ts, 0), chats.conversation_ts)
+    conversation_ts = MAX(COALESCE(excluded.conversation_ts, 0), COALESCE(chats.conversation_ts, 0))
 """
 
 
@@ -85,6 +110,8 @@ class Message:
 
 
 def _parse_timestamp(date: str, time: str, date_order: str) -> datetime:
+    # Some Android builds put a narrow no-break space before AM/PM.
+    time = time.replace("\u202f", " ").replace("\u00a0", " ")
     day, month, year = date.split("/")
     if date_order == "mdy":
         month, day = day, month
@@ -110,9 +137,14 @@ def _parse_timestamp(date: str, time: str, date_order: str) -> datetime:
 def _split_sender(rest: str):
     """Split "Name: body" from a message line; return (None, rest) for system lines."""
     sender, sep, body = rest.partition(": ")
-    if sep and sender and len(sender) <= _MAX_SENDER_LEN and "\n" not in sender:
-        return sender.strip(), body
-    return None, rest
+    if not sep:
+        return None, rest
+    name = sender.strip()
+    if not name or len(name) > _MAX_SENDER_LEN:
+        return None, rest
+    if name.lower().startswith(_SYSTEM_PREFIXES):
+        return None, rest
+    return name, body
 
 
 def _parse_header(line: str, date_order: str) -> Optional[Message]:
@@ -185,17 +217,33 @@ def parse_export(text: str, *, date_order: str = "mdy") -> Iterator[Message]:
         yield current
 
 
-def _message_id(chat_jid: str, timestamp: int, sender: str, body: str, occurrence: int) -> str:
+def _read_export(path: Path) -> str:
+    """Read an export as UTF-8 and turn a bad encoding into a clear error."""
+    try:
+        return path.read_bytes().decode("utf-8-sig")
+    except UnicodeDecodeError as error:
+        raise ExportFormatError(f"{path} is not valid UTF-8 text: {error}") from None
+
+
+def _message_id(chat_jid: str, stamp: str, sender: str, body: str, occurrence: int) -> str:
     """Deterministic id: re-importing the same file inserts nothing twice.
 
-    ``occurrence`` distinguishes two byte-identical messages sent in the same
-    minute (the Android 12-hour format has minute resolution); it comes from
-    the file order, so it is stable across runs.
+    The wall-clock ``stamp`` (not the epoch value) is hashed, so the id does not
+    change when the importing machine's time zone changes. ``occurrence``
+    distinguishes two byte-identical messages sent in the same minute (the
+    Android 12-hour format has minute resolution); it comes from the file
+    order, so it is stable across runs.
     """
     digest = hashlib.sha256(
-        "\x1f".join((chat_jid, str(timestamp), sender, body, str(occurrence))).encode("utf-8")
+        "\x1f".join((chat_jid, stamp, sender, body, str(occurrence))).encode("utf-8")
     ).hexdigest()
     return "export-" + digest[:40]
+
+
+def _default_db_path() -> Path:
+    data_home = os.environ.get("XDG_DATA_HOME")
+    base = Path(data_home) if data_home else Path.home() / ".local" / "share"
+    return base / "whatsapp-mcp" / "store" / "whatsapp.db"
 
 
 def _store_messages(connection, chat_jid: str, messages, my_name: str) -> int:
@@ -207,24 +255,24 @@ def _store_messages(connection, chat_jid: str, messages, my_name: str) -> int:
         if message.sender is None:
             continue
         timestamp = int(message.timestamp.timestamp())
+        from_me = 1 if message.sender == my_name else 0
         key = (timestamp, message.sender, message.body)
         seen[key] += 1
+        message_id = _message_id(
+            chat_jid, message.timestamp.isoformat(), message.sender, message.body, seen[key]
+        )
         cursor = connection.execute(
             _SQL_INSERT,
-            (
-                _message_id(chat_jid, timestamp, message.sender, message.body, seen[key]),
-                chat_jid,
-                1 if message.sender == my_name else 0,
-                message.sender,
-                message.body,
-                timestamp,
-            ),
+            (message_id, chat_jid, from_me, message.sender, message.body, timestamp),
         )
-        inserted += cursor.rowcount
+        if cursor.rowcount:
+            inserted += 1
+        else:
+            connection.execute(_SQL_UPDATE_FROM_ME, (from_me, chat_jid, message_id, from_me))
         newest = max(newest, timestamp)
 
     if newest:
-        connection.execute(_SQL_UPSERT_CHAT, (chat_jid, chat_jid, newest))
+        connection.execute(_SQL_UPSERT_CHAT, (chat_jid, newest))
     return inserted
 
 
@@ -247,7 +295,7 @@ def import_export(
     if not export_file.is_file():
         raise FileNotFoundError(f"export file is not a regular file: {export_file}")
 
-    messages = list(parse_export(export_file.read_text(encoding="utf-8-sig"), date_order=date_order))
+    messages = list(parse_export(_read_export(export_file), date_order=date_order))
 
     try:
         database = Path(db_path).resolve(strict=True)
@@ -261,7 +309,7 @@ def import_export(
 
     # mode=rw: open the existing store, never create one next to it.
     uri = "file:" + quote(str(database), safe="/:\\") + "?mode=rw"
-    connection = sqlite3.connect(uri, uri=True)
+    connection = sqlite3.connect(uri, uri=True, timeout=30)
     try:
         exists = connection.execute(
             "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'messages'"
@@ -273,6 +321,9 @@ def import_export(
             )
         inserted = _store_messages(connection, chat_jid, messages, my_name)
         connection.commit()
+    except Exception:
+        connection.rollback()
+        raise
     finally:
         connection.close()
     return inserted
@@ -290,8 +341,8 @@ def main(argv=None) -> int:
     parser.add_argument(
         "--db",
         type=Path,
-        required=True,
-        help="path to whatsapp.db (default: ~/.local/share/whatsapp-mcp/store/whatsapp.db)",
+        default=_default_db_path(),
+        help="path to whatsapp.db (default: %(default)s)",
     )
     parser.add_argument("--chat-jid", required=True, help="JID of the chat, e.g. 1234567890@s.whatsapp.net")
     parser.add_argument(
