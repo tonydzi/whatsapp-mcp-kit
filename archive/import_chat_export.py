@@ -114,6 +114,27 @@ def _split_sender(rest: str):
     return None, rest
 
 
+def _parse_header(line: str, date_order: str) -> Optional[Message]:
+    """Return the message a timestamp header starts, or None for other lines."""
+    match = _ANDROID.match(line) or _IOS.match(line)
+    if match is None:
+        return None
+    sender, body = _split_sender(match.group("rest"))
+    return Message(
+        timestamp=_parse_timestamp(match.group("date"), match.group("time"), date_order),
+        sender=sender,
+        body=body,
+    )
+
+
+def _unsupported_line(number: int, line: str) -> ExportFormatError:
+    return ExportFormatError(
+        f"line {number} is not a supported export line: {line[:120]!r}. "
+        'Expected Android "12/31/24, 9:41 PM - Name: text" '
+        'or iOS "[12/31/24, 9:41:12 PM] Name: text".'
+    )
+
+
 def parse_export(text: str, *, date_order: str = "mdy") -> Iterator[Message]:
     """Yield ``Message(timestamp, sender, body)`` for every line in an export.
 
@@ -135,23 +156,17 @@ def parse_export(text: str, *, date_order: str = "mdy") -> Iterator[Message]:
     current = None
     for number, raw in enumerate(lines, start=1):
         line = raw.lstrip(_INVISIBLE)
-        if not line.strip() and current is None:
-            # A leading blank line is noise, not a format error.
-            continue
-        match = _ANDROID.match(line) or _IOS.match(line)
-        if match:
+        header = _parse_header(line, date_order)
+        if header is not None:
             if current is not None:
                 yield current
-            timestamp = _parse_timestamp(match.group("date"), match.group("time"), date_order)
-            sender, body = _split_sender(match.group("rest"))
-            current = Message(timestamp=timestamp, sender=sender, body=body)
+            current = header
             continue
         if current is None:
-            raise ExportFormatError(
-                f"line {number} is not a supported export line: {line[:120]!r}. "
-                'Expected Android "12/31/24, 9:41 PM - Name: text" '
-                'or iOS "[12/31/24, 9:41:12 PM] Name: text".'
-            )
+            if not line.strip():
+                # A leading blank line is noise, not a format error.
+                continue
+            raise _unsupported_line(number, line)
         # Continuation of the previous message (multi-line text); it is yielded
         # together with the header it belongs to, not as its own message.
         current = Message(
@@ -176,6 +191,36 @@ def _message_id(chat_jid: str, timestamp: int, sender: str, body: str, occurrenc
     return "export-" + digest[:40]
 
 
+def _store_messages(connection, chat_jid: str, messages, my_name: str) -> int:
+    """Insert parsed messages; return how many rows were new."""
+    seen = Counter()
+    inserted = 0
+    newest = 0
+    for message in messages:
+        if message.sender is None:
+            continue
+        timestamp = int(message.timestamp.timestamp())
+        key = (timestamp, message.sender, message.body)
+        seen[key] += 1
+        cursor = connection.execute(
+            _SQL_INSERT,
+            (
+                _message_id(chat_jid, timestamp, message.sender, message.body, seen[key]),
+                chat_jid,
+                1 if message.sender == my_name else 0,
+                message.sender,
+                message.body,
+                timestamp,
+            ),
+        )
+        inserted += cursor.rowcount
+        newest = max(newest, timestamp)
+
+    if newest:
+        connection.execute(_SQL_UPSERT_CHAT, (chat_jid, chat_jid, newest))
+    return inserted
+
+
 def import_export(
     db_path,
     chat_jid: str,
@@ -191,51 +236,35 @@ def import_export(
     to set ``from_me``. Timestamps are interpreted in the local time zone of
     the machine running this script. Re-running is idempotent.
     """
-    messages = list(
-        parse_export(Path(path).read_text(encoding="utf-8-sig"), date_order=date_order)
-    )
-    if not Path(db_path).exists():
+    export_file = Path(path).resolve(strict=True)
+    if not export_file.is_file():
+        raise FileNotFoundError(f"export file is not a regular file: {export_file}")
+
+    messages = list(parse_export(export_file.read_text(encoding="utf-8-sig"), date_order=date_order))
+
+    try:
+        database = Path(db_path).resolve(strict=True)
+    except FileNotFoundError:
         raise RuntimeError(
             f"{db_path} does not exist; start the whatsapp-mcp server once so it "
             "creates the database, stop it, then run this import"
-        )
+        ) from None
+    if not database.is_file():
+        raise RuntimeError(f"{database} is not a regular file")
 
-    connection = sqlite3.connect(str(db_path))
+    # mode=rw: open the existing store, never create one next to it.
+    uri = "file:" + quote(str(database), safe="/:\\") + "?mode=rw"
+    connection = sqlite3.connect(uri, uri=True)
     try:
         exists = connection.execute(
             "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'messages'"
         ).fetchone()
         if not exists:
             raise RuntimeError(
-                f"{db_path} has no messages table; start the whatsapp-mcp server once "
+                f"{database} has no messages table; start the whatsapp-mcp server once "
                 "so it creates the schema, stop it, then run this import"
             )
-
-        seen = Counter()
-        inserted = 0
-        newest = 0
-        for message in messages:
-            if message.sender is None:
-                continue
-            timestamp = int(message.timestamp.timestamp())
-            key = (timestamp, message.sender, message.body)
-            seen[key] += 1
-            cursor = connection.execute(
-                _SQL_INSERT,
-                (
-                    _message_id(chat_jid, timestamp, message.sender, message.body, seen[key]),
-                    chat_jid,
-                    1 if message.sender == my_name else 0,
-                    message.sender,
-                    message.body,
-                    timestamp,
-                ),
-            )
-            inserted += cursor.rowcount
-            newest = max(newest, timestamp)
-
-        if newest:
-            connection.execute(_SQL_UPSERT_CHAT, (chat_jid, chat_jid, newest))
+        inserted = _store_messages(connection, chat_jid, messages, my_name)
         connection.commit()
     finally:
         connection.close()
