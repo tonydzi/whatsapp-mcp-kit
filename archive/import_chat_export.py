@@ -70,6 +70,17 @@ _SYSTEM_PATTERNS = (
     re.compile(r"joined using this group\b", re.I),
 )
 
+# A group notice can name the participant who caused it: `Bob changed the
+# subject from "old" to "News: today"` partitions into a plausible pseudo-
+# sender, so the notice phrases above are also matched after an actor prefix.
+# The actor part is short and cannot contain a colon, and a person saying
+# `Bob: changed the subject...` still parses as Bob (the verb is in the body).
+_ACTOR_NOTICE = re.compile(
+    r"^[^:]{1,64}? (?:changed the subject|changed this group's icon|created group|"
+    r"joined using this group|added|removed|pinned|unpinned)\b",
+    re.I,
+)
+
 _SQL_INSERT = """
 INSERT OR IGNORE INTO messages
     (id, chat_jid, from_me, sender_jid, sender_name, type, text, timestamp, has_media, message_blob)
@@ -80,6 +91,14 @@ VALUES (?, ?, ?, NULL, ?, 'text', ?, ?, 0, NULL)
 # already there; new rows are counted separately, so idempotency still holds.
 _SQL_UPDATE_FROM_ME = """
 UPDATE messages SET from_me = ? WHERE chat_jid = ? AND id = ? AND from_me != ?
+"""
+
+# A live sync stores WhatsApp's own message id, so an export id never collides
+# with it. The content both sources share is the identity to reconcile on; IS
+# keeps NULL sender/text comparable as equal.
+_SQL_COUNT_MATCHING = """
+SELECT COUNT(*) FROM messages
+WHERE chat_jid = ? AND timestamp = ? AND sender_name IS ? AND text IS ?
 """
 
 # NULL + x is NULL in SQLite, so both sides are coalesced before MAX.
@@ -143,6 +162,8 @@ def _split_sender(rest: str):
     if not name or len(name) > _MAX_SENDER_LEN:
         return None, rest
     if any(pattern.match(name) for pattern in _SYSTEM_PATTERNS):
+        return None, rest
+    if _ACTOR_NOTICE.match(name):
         return None, rest
     return name, body
 
@@ -249,8 +270,12 @@ def _default_db_path() -> Path:
 def _store_messages(connection, chat_jid: str, messages, my_name: str) -> int:
     """Insert parsed messages; return how many rows were new."""
     seen = Counter()
+    # Content identity as the database sees it: two wall-clock times can map
+    # to one epoch value across a DST gap, and the stored rows cannot tell
+    # those apart, so the occurrence counter for reconciliation uses the same
+    # (epoch, sender, body) tuple the query matches on.
+    seen_content = Counter()
     inserted = 0
-    newest = 0
     for message in messages:
         if message.sender is None:
             continue
@@ -262,16 +287,38 @@ def _store_messages(connection, chat_jid: str, messages, my_name: str) -> int:
         key = (stamp, message.sender, message.body)
         seen[key] += 1
         message_id = _message_id(chat_jid, stamp, message.sender, message.body, seen[key])
-        cursor = connection.execute(
+        content_key = (timestamp, message.sender, message.body)
+        seen_content[content_key] += 1
+        # A repeated import of the same file finds its own stable id first;
+        # only the attribution can legitimately change.
+        already = connection.execute(
+            "SELECT 1 FROM messages WHERE chat_jid = ? AND id = ?",
+            (chat_jid, message_id),
+        ).fetchone()
+        if already is not None:
+            connection.execute(_SQL_UPDATE_FROM_ME, (from_me, chat_jid, message_id, from_me))
+            continue
+        # Backfilling a chat that already has live-synced history: the rows
+        # carry WhatsApp ids, not export ids, so compare the content instead.
+        # Counting identical occurrences keeps two byte-identical messages in
+        # one minute landing twice while a live row is never inserted again.
+        matching = connection.execute(
+            _SQL_COUNT_MATCHING, (chat_jid, timestamp, message.sender, message.body)
+        ).fetchone()[0]
+        if matching >= seen_content[content_key]:
+            continue
+        connection.execute(
             _SQL_INSERT,
             (message_id, chat_jid, from_me, message.sender, message.body, timestamp),
         )
-        if cursor.rowcount:
-            inserted += 1
-        else:
-            connection.execute(_SQL_UPDATE_FROM_ME, (from_me, chat_jid, message_id, from_me))
-        newest = max(newest, timestamp)
+        inserted += 1
 
+    # Activity comes from the rows that are actually persisted, so a no-op
+    # re-import under another time zone cannot advance conversation_ts past
+    # the timestamps it stored the first time.
+    newest = connection.execute(
+        "SELECT MAX(timestamp) FROM messages WHERE chat_jid = ?", (chat_jid,)
+    ).fetchone()[0]
     if newest:
         connection.execute(_SQL_UPSERT_CHAT, (chat_jid, newest))
     return inserted

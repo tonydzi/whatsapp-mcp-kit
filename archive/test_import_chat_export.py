@@ -94,6 +94,17 @@ def rows(path):
         connection.close()
 
 
+def chat_ts(path):
+    connection = sqlite3.connect(path)
+    try:
+        row = connection.execute(
+            "SELECT conversation_ts FROM chats WHERE jid = ?", (CHAT_JID,)
+        ).fetchone()
+        return row[0] if row else None
+    finally:
+        connection.close()
+
+
 class ParseTests(unittest.TestCase):
     def test_android_parses_sender_and_multiline_body(self):
         messages = list(importer.parse_export(ANDROID))
@@ -209,6 +220,66 @@ class ImportTests(unittest.TestCase):
         self.assertEqual(importer.import_export(db, CHAT_JID, path, "Alice Example"), 3)
         self.assertEqual(importer.import_export(db, CHAT_JID, path, "Alice Example"), 0)
         self.assertEqual(len(rows(db)), 3)
+
+    def test_backfill_after_live_sync_does_not_duplicate(self):
+        # A live sync stores WhatsApp's own id, so the export's id never
+        # matches it; the content is the only identity the sources share.
+        db = make_db()
+        live_ts = int(datetime(2024, 12, 31, 21, 41, 12).timestamp())
+        connection = sqlite3.connect(db)
+        try:
+            connection.execute(
+                "INSERT INTO messages"
+                " (id, chat_jid, from_me, sender_name, type, text, timestamp)"
+                " VALUES ('LIVE-1', ?, 1, 'Alice Example', 'text', 'Hello from iOS', ?)",
+                (CHAT_JID, live_ts),
+            )
+            connection.commit()
+        finally:
+            connection.close()
+
+        # Alice's line is already in the store; only Bob's two are new.
+        self.assertEqual(
+            importer.import_export(db, CHAT_JID, write_export(IOS), "Alice Example"), 2
+        )
+
+        found = rows(db)
+        self.assertEqual(len(found), 3, "the live row must not be duplicated")
+        alice = [row for row in found if row["sender_name"] == "Alice Example"]
+        self.assertEqual([row["id"] for row in alice], ["LIVE-1"], "live id preserved")
+
+    def test_actor_prefixed_subject_notice_is_not_a_message(self):
+        rest = 'Bob changed the subject from "old" to "News: today"'
+        messages = list(importer.parse_export(f"12/31/24, 9:41 PM - {rest}\n"))
+        self.assertIsNone(messages[0].sender, "a notice must not become a sender")
+        self.assertEqual(messages[0].body, rest)
+
+    @unittest.skipUnless(hasattr(time, "tzset"), "needs POSIX time.tzset")
+    def test_reimport_under_a_different_timezone_keeps_activity(self):
+        db = make_db()
+        path = write_export(IOS)
+        original = os.environ.get("TZ")
+        try:
+            os.environ["TZ"] = "UTC"
+            time.tzset()
+            self.assertEqual(importer.import_export(db, CHAT_JID, path, "Alice Example"), 3)
+            before = chat_ts(db)
+            stored = [row["timestamp"] for row in rows(db)]
+
+            os.environ["TZ"] = "America/New_York"
+            time.tzset()
+            self.assertEqual(importer.import_export(db, CHAT_JID, path, "Alice Example"), 0)
+            after = chat_ts(db)
+            stored_after = [row["timestamp"] for row in rows(db)]
+        finally:
+            if original is None:
+                os.environ.pop("TZ", None)
+            else:
+                os.environ["TZ"] = original
+            time.tzset()
+
+        self.assertEqual(after, before, "a no-op re-import must not move activity")
+        self.assertEqual(stored_after, stored, "stored timestamps must not change")
 
     def test_two_identical_messages_in_one_minute_both_land(self):
         db = make_db()
