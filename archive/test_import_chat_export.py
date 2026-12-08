@@ -276,6 +276,32 @@ class ImportTests(unittest.TestCase):
             time.tzset()
         self.assertEqual(len(rows(db)), 3)
 
+    @unittest.skipUnless(hasattr(time, "tzset"), "needs POSIX time.tzset")
+    def test_ids_survive_a_dst_gap_between_runs(self):
+        # 2024-03-10 02:30 and 03:30 America/New_York are the same instant
+        # (07:30Z) but different wall-clock times. Keying the occurrence
+        # counter by the epoch value made the ids change with the time zone.
+        db = make_db()
+        path = write_export(
+            "3/10/24, 2:30 AM - Bob: ok\n"
+            "3/10/24, 3:30 AM - Bob: ok\n"
+        )
+        original = os.environ.get("TZ")
+        try:
+            os.environ["TZ"] = "America/New_York"
+            time.tzset()
+            self.assertEqual(importer.import_export(db, CHAT_JID, path, "Alice Example"), 2)
+            os.environ["TZ"] = "UTC"
+            time.tzset()
+            self.assertEqual(importer.import_export(db, CHAT_JID, path, "Alice Example"), 0)
+        finally:
+            if original is None:
+                os.environ.pop("TZ", None)
+            else:
+                os.environ["TZ"] = original
+            time.tzset()
+        self.assertEqual(len(rows(db)), 2)
+
     def test_missing_database_fails_without_creating_a_file(self):
         missing = os.path.join(tempfile.mkdtemp(prefix="wa_missing_"), "absent.db")
         export = write_export(ANDROID)
