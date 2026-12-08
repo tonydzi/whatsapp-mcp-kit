@@ -256,11 +256,12 @@ def _store_messages(connection, chat_jid: str, messages, my_name: str) -> int:
             continue
         timestamp = int(message.timestamp.timestamp())
         from_me = 1 if message.sender == my_name else 0
-        key = (timestamp, message.sender, message.body)
+        # Key the occurrence counter by the same wall-clock stamp the id hashes:
+        # a DST gap can map two different local times to one epoch value.
+        stamp = message.timestamp.isoformat()
+        key = (stamp, message.sender, message.body)
         seen[key] += 1
-        message_id = _message_id(
-            chat_jid, message.timestamp.isoformat(), message.sender, message.body, seen[key]
-        )
+        message_id = _message_id(chat_jid, stamp, message.sender, message.body, seen[key])
         cursor = connection.execute(
             _SQL_INSERT,
             (message_id, chat_jid, from_me, message.sender, message.body, timestamp),
