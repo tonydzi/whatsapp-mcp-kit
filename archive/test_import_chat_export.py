@@ -273,14 +273,16 @@ class ImportTests(unittest.TestCase):
 
     def test_missing_database_fails_without_creating_a_file(self):
         missing = os.path.join(tempfile.mkdtemp(prefix="wa_missing_"), "absent.db")
+        export = write_export(ANDROID)
         with self.assertRaises(RuntimeError):
-            importer.import_export(missing, CHAT_JID, write_export(ANDROID), "Alice Example")
+            importer.import_export(missing, CHAT_JID, export, "Alice Example")
         self.assertFalse(os.path.exists(missing))
 
     def test_missing_export_is_a_clear_error(self):
         missing = os.path.join(tempfile.mkdtemp(prefix="wa_missing_"), "absent.txt")
+        db = make_db()
         with self.assertRaises(FileNotFoundError):
-            importer.import_export(make_db(), CHAT_JID, missing, "Alice Example")
+            importer.import_export(db, CHAT_JID, missing, "Alice Example")
 
 
 class CliTests(unittest.TestCase):
