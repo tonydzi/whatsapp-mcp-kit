@@ -136,6 +136,26 @@ def _unsupported_line(number: int, line: str) -> ExportFormatError:
     )
 
 
+def _export_lines(text: str) -> list:
+    """Split an export into lines, dropping only the trailing newline noise."""
+    lines = text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    # Keep interior blank lines: they are legitimate inside a multi-line body.
+    while lines and not lines[-1].strip():
+        lines.pop()
+    if not lines:
+        raise ExportFormatError("the export file is empty")
+    return lines
+
+
+def _continued(message: Message, line: str) -> Message:
+    """The same message with one more line appended (multi-line body)."""
+    return Message(
+        timestamp=message.timestamp,
+        sender=message.sender,
+        body=message.body + "\n" + line,
+    )
+
+
 def parse_export(text: str, *, date_order: str = "mdy") -> Iterator[Message]:
     """Yield ``Message(timestamp, sender, body)`` for every line in an export.
 
@@ -146,35 +166,21 @@ def parse_export(text: str, *, date_order: str = "mdy") -> Iterator[Message]:
     if date_order not in ("mdy", "dmy"):
         raise ValueError("date_order must be 'mdy' or 'dmy'")
 
-    lines = text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
-    # A trailing newline (or a few) is not a message; keep interior blank lines,
-    # which are legitimate inside a multi-line message body.
-    while lines and not lines[-1].strip():
-        lines.pop()
-    if not lines:
-        raise ExportFormatError("the export file is empty")
-
     current = None
-    for number, raw in enumerate(lines, start=1):
+    for number, raw in enumerate(_export_lines(text), start=1):
         line = raw.lstrip(_INVISIBLE)
         header = _parse_header(line, date_order)
         if header is not None:
             if current is not None:
                 yield current
             current = header
-            continue
-        if current is None:
-            if not line.strip():
+        elif current is None:
+            if line.strip():
                 # A leading blank line is noise, not a format error.
-                continue
-            raise _unsupported_line(number, line)
-        # Continuation of the previous message (multi-line text); it is yielded
-        # together with the header it belongs to, not as its own message.
-        current = Message(
-            timestamp=current.timestamp,
-            sender=current.sender,
-            body=current.body + "\n" + line,
-        )
+                raise _unsupported_line(number, line)
+        else:
+            # Continuation of the previous message, yielded with its header.
+            current = _continued(current, line)
     if current is not None:
         yield current
 
