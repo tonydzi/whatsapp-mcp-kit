@@ -17,8 +17,9 @@ SQLite store the MCP server reads — text only, one file per chat.
    cp ~/.local/share/whatsapp-mcp/store/whatsapp.db ~/whatsapp.db.bak
    ```
    (`$XDG_DATA_HOME/whatsapp-mcp/store/whatsapp.db` if you set `XDG_DATA_HOME`.)
-4. **Run the importer.** Both `--db`, `--chat-jid` and `--me` are required; the
-   script never guesses the chat or your own name:
+4. **Run the importer.** `--chat-jid` and `--me` are required; the script never
+   guesses the chat or your own name. `--db` defaults to the standard store
+   path below, and the importer refuses to create a database that is not there:
    ```bash
    python archive/import_chat_export.py \
      --db ~/.local/share/whatsapp-mcp/store/whatsapp.db \
@@ -44,8 +45,15 @@ Day-first exports (`31/12/24`) need `--date-order dmy`; the default is US-style
   zone of the machine running the importer. A phone that was in another time
   zone will be off by that offset; the export carries no zone information.
 - **System lines are skipped** ("Messages and calls are end-to-end encrypted…",
-  "Alice added Bob"). Sender names are the ones written in the export; the
-  `sender_jid` column is left `NULL` because the export does not contain JIDs.
+  "Alice added Bob", "Tap to learn more: …"). Sender names are the ones written
+  in the export; the `sender_jid` column is left `NULL` because the export does
+  not contain JIDs.
+- **The export has no escaping.** A display name that itself contains `": "` is
+  read as the part before the first `": "`. A participant whose display name is
+  exactly `--me` is marked as you, because the export carries no other identity.
+- **Ambiguous dates** (`05/06/24`) are read with `--date-order` (default
+  month-first). A day-first export with only unambiguous dates (`31/12/24`)
+  fails loudly until you pass `--date-order dmy`; no guessing.
 - **Not covered: decrypting a phone backup.** `msgstore.db.crypt*` needs the
   account's own key and is a separate, larger job — a possible follow-up, not
   part of this script.
@@ -58,6 +66,9 @@ Day-first exports (`31/12/24`) need `--date-order dmy`; the default is US-style
 python archive/test_import_chat_export.py
 ```
 
-Synthetic Android and iOS exports, a throwaway database with the server's real
-schema, multi-line messages, idempotency, duplicate texts in the same minute,
-unknown formats and the CLI exit code. Exit `0` means all green.
+22 tests: synthetic Android and iOS exports, a throwaway database with the
+server's real schema, multi-line messages, idempotency, duplicate texts in the
+same minute, corrected attribution on a re-run, a NULL `conversation_ts`, a
+time-zone change between runs, long sender names, system lines containing a
+colon, an invalid encoding, the default `--db` path, unknown formats and the
+CLI exit codes. Exit `0` means all green.

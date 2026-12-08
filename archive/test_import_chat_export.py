@@ -13,6 +13,7 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from datetime import datetime
 
@@ -65,29 +66,32 @@ IOS = (
 )
 
 
-class TempDBMixin:
-    def make_db(self):
-        handle, path = tempfile.mkstemp(prefix="wa_import_", suffix=".db")
-        os.close(handle)
-        connection = sqlite3.connect(path)
-        try:
-            connection.executescript(SCHEMA)
-            connection.commit()
-        finally:
-            connection.close()
-        self.addCleanup(os.unlink, path)
-        return path
+def make_db():
+    handle, path = tempfile.mkstemp(prefix="wa_import_", suffix=".db")
+    os.close(handle)
+    connection = sqlite3.connect(path)
+    try:
+        connection.executescript(SCHEMA)
+        connection.commit()
+    finally:
+        connection.close()
+    return path
 
-    @staticmethod
-    def rows(path):
-        connection = sqlite3.connect(path)
-        try:
-            connection.row_factory = sqlite3.Row
-            return connection.execute(
-                "SELECT * FROM messages ORDER BY timestamp, id"
-            ).fetchall()
-        finally:
-            connection.close()
+
+def write_export(text):
+    path = os.path.join(tempfile.mkdtemp(prefix="wa_export_"), "chat.txt")
+    with open(path, "w", encoding="utf-8") as handle:
+        handle.write(text)
+    return path
+
+
+def rows(path):
+    connection = sqlite3.connect(path)
+    try:
+        connection.row_factory = sqlite3.Row
+        return connection.execute("SELECT * FROM messages ORDER BY timestamp, id").fetchall()
+    finally:
+        connection.close()
 
 
 class ParseTests(unittest.TestCase):
@@ -143,121 +147,192 @@ class ParseTests(unittest.TestCase):
         messages = list(importer.parse_export("\u200e" + ANDROID.split("\n")[1] + "\n"))
         self.assertEqual(messages[0].sender, "Alice Example")
 
+    def test_unicode_space_before_ampm(self):
+        text = "12/31/24, 9:41\u202fPM - Alice Example: hi\n"
+        messages = list(importer.parse_export(text))
+        self.assertEqual(messages[0].timestamp, datetime(2024, 12, 31, 21, 41))
 
-class ImportTests(TempDBMixin, unittest.TestCase):
+    def test_long_sender_name_is_kept(self):
+        name = "A" * 80
+        messages = list(importer.parse_export(f"12/31/24, 9:41 PM - {name}: hi\n"))
+        self.assertEqual(messages[0].sender, name)
+
+    def test_system_lines_with_a_colon_are_not_senders(self):
+        for rest in (
+            "Tap to learn more: https://example.com/help",
+            "You changed the subject to: holiday plans",
+            "Messages and calls are end-to-end encrypted. No one outside of this chat can read them.",
+        ):
+            messages = list(importer.parse_export(f"12/31/24, 9:41 PM - {rest}\n"))
+            self.assertIsNone(messages[0].sender, rest)
+
+
+class ImportTests(unittest.TestCase):
     def test_import_sets_text_sender_from_me_and_timestamp(self):
-        db = self.make_db()
-        path = os.path.join(tempfile.mkdtemp(prefix="wa_export_"), "chat.txt")
-        with open(path, "w", encoding="utf-8") as handle:
-            handle.write(ANDROID)
+        db = make_db()
+        path = write_export(ANDROID)
 
         imported = importer.import_export(
             db, CHAT_JID, path, "Alice Example", date_order="mdy"
         )
         self.assertEqual(imported, 3, "the system line must not be imported")
 
-        rows = self.rows(db)
-        self.assertEqual([row["sender_name"] for row in rows], ["Alice Example", "Bob", "Bob"])
-        self.assertEqual([row["from_me"] for row in rows], [1, 0, 0])
-        self.assertEqual(rows[0]["type"], "text")
-        self.assertEqual(rows[0]["has_media"], 0)
-        self.assertIsNone(rows[0]["sender_jid"])
-        self.assertEqual(
-            rows[0]["timestamp"], int(datetime(2024, 12, 31, 21, 41).timestamp())
-        )
-        self.assertTrue(all(row["id"].startswith("export-") for row in rows))
+        found = rows(db)
+        self.assertEqual([row["sender_name"] for row in found], ["Alice Example", "Bob", "Bob"])
+        self.assertEqual([row["from_me"] for row in found], [1, 0, 0])
+        self.assertEqual(found[0]["type"], "text")
+        self.assertEqual(found[0]["has_media"], 0)
+        self.assertIsNone(found[0]["sender_jid"])
+        self.assertEqual(found[0]["timestamp"], int(datetime(2024, 12, 31, 21, 41).timestamp()))
+        self.assertTrue(all(row["id"].startswith("export-") for row in found))
 
         connection = sqlite3.connect(db)
         try:
             chat = connection.execute(
-                "SELECT jid, conversation_ts FROM chats WHERE jid = ?", (CHAT_JID,)
+                "SELECT jid, name, conversation_ts FROM chats WHERE jid = ?", (CHAT_JID,)
             ).fetchone()
         finally:
             connection.close()
         self.assertEqual(chat[0], CHAT_JID)
-        self.assertEqual(chat[1], int(datetime(2024, 12, 31, 21, 43).timestamp()))
+        self.assertIsNone(chat[1], "the importer cannot know the display name")
+        self.assertEqual(chat[2], int(datetime(2024, 12, 31, 21, 43).timestamp()))
 
     def test_second_run_inserts_nothing(self):
-        db = self.make_db()
-        path = os.path.join(tempfile.mkdtemp(prefix="wa_export_"), "chat.txt")
-        with open(path, "w", encoding="utf-8") as handle:
-            handle.write(IOS)
+        db = make_db()
+        path = write_export(IOS)
 
         self.assertEqual(importer.import_export(db, CHAT_JID, path, "Alice Example"), 3)
         self.assertEqual(importer.import_export(db, CHAT_JID, path, "Alice Example"), 0)
-        self.assertEqual(len(self.rows(db)), 3)
+        self.assertEqual(len(rows(db)), 3)
 
     def test_two_identical_messages_in_one_minute_both_land(self):
-        db = self.make_db()
-        path = os.path.join(tempfile.mkdtemp(prefix="wa_export_"), "chat.txt")
-        with open(path, "w", encoding="utf-8") as handle:
-            handle.write(
-                "12/31/24, 9:41 PM - Bob: ok\n"
-                "12/31/24, 9:41 PM - Bob: ok\n"
-            )
+        db = make_db()
+        path = write_export(
+            "12/31/24, 9:41 PM - Bob: ok\n"
+            "12/31/24, 9:41 PM - Bob: ok\n"
+        )
 
         self.assertEqual(importer.import_export(db, CHAT_JID, path, "Alice Example"), 2)
         self.assertEqual(importer.import_export(db, CHAT_JID, path, "Alice Example"), 0)
-        self.assertEqual(len(self.rows(db)), 2)
+        self.assertEqual(len(rows(db)), 2)
+
+    def test_corrected_me_rewrites_attribution_without_new_rows(self):
+        db = make_db()
+        path = write_export(ANDROID)
+
+        self.assertEqual(importer.import_export(db, CHAT_JID, path, "Alice Example"), 3)
+        self.assertEqual(importer.import_export(db, CHAT_JID, path, "Bob"), 0, "no new rows")
+
+        found = rows(db)
+        self.assertEqual([row["from_me"] for row in found], [0, 1, 1])
+        self.assertEqual(len(found), 3)
+
+    def test_existing_chat_row_keeps_its_name_and_gains_a_timestamp(self):
+        db = make_db()
+        connection = sqlite3.connect(db)
+        try:
+            connection.execute(
+                "INSERT INTO chats (jid, name, conversation_ts) VALUES (?, 'Alice', NULL)",
+                (CHAT_JID,),
+            )
+            connection.commit()
+        finally:
+            connection.close()
+
+        importer.import_export(db, CHAT_JID, write_export(ANDROID), "Alice Example")
+
+        connection = sqlite3.connect(db)
+        try:
+            name, ts = connection.execute(
+                "SELECT name, conversation_ts FROM chats WHERE jid = ?", (CHAT_JID,)
+            ).fetchone()
+        finally:
+            connection.close()
+        self.assertEqual(name, "Alice")
+        self.assertEqual(ts, int(datetime(2024, 12, 31, 21, 43).timestamp()))
+
+    @unittest.skipUnless(hasattr(time, "tzset"), "needs POSIX time.tzset")
+    def test_ids_survive_a_timezone_change(self):
+        db = make_db()
+        path = write_export(IOS)
+        original = os.environ.get("TZ")
+        try:
+            os.environ["TZ"] = "UTC"
+            time.tzset()
+            self.assertEqual(importer.import_export(db, CHAT_JID, path, "Alice Example"), 3)
+            os.environ["TZ"] = "America/New_York"
+            time.tzset()
+            self.assertEqual(importer.import_export(db, CHAT_JID, path, "Alice Example"), 0)
+        finally:
+            if original is None:
+                os.environ.pop("TZ", None)
+            else:
+                os.environ["TZ"] = original
+            time.tzset()
+        self.assertEqual(len(rows(db)), 3)
 
     def test_missing_database_fails_without_creating_a_file(self):
         missing = os.path.join(tempfile.mkdtemp(prefix="wa_missing_"), "absent.db")
-        path = os.path.join(tempfile.mkdtemp(prefix="wa_export_"), "chat.txt")
-        with open(path, "w", encoding="utf-8") as handle:
-            handle.write(ANDROID)
-
         with self.assertRaises(RuntimeError):
-            importer.import_export(missing, CHAT_JID, path, "Alice Example")
+            importer.import_export(missing, CHAT_JID, write_export(ANDROID), "Alice Example")
         self.assertFalse(os.path.exists(missing))
 
-    def test_unknown_format_cli_exits_nonzero_and_writes_nothing(self):
-        db = self.make_db()
-        bad = os.path.join(tempfile.mkdtemp(prefix="wa_bad_"), "chat.txt")
-        with open(bad, "w", encoding="utf-8") as handle:
-            handle.write("this is not a WhatsApp export\n")
+    def test_missing_export_is_a_clear_error(self):
+        missing = os.path.join(tempfile.mkdtemp(prefix="wa_missing_"), "absent.txt")
+        with self.assertRaises(FileNotFoundError):
+            importer.import_export(make_db(), CHAT_JID, missing, "Alice Example")
 
-        result = subprocess.run(
-            [
-                sys.executable,
-                SCRIPT,
-                "--db",
-                db,
-                "--chat-jid",
-                CHAT_JID,
-                "--me",
-                "Alice Example",
-                bad,
-            ],
-            capture_output=True,
-            text=True,
-        )
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("not a supported", result.stderr)
-        self.assertEqual(len(self.rows(db)), 0)
 
-    def test_cli_reports_the_import(self):
-        db = self.make_db()
-        path = os.path.join(tempfile.mkdtemp(prefix="wa_export_"), "chat.txt")
-        with open(path, "w", encoding="utf-8") as handle:
-            handle.write(ANDROID)
+class CliTests(unittest.TestCase):
+    def run_cli(self, *arguments, db=None, env=None):
+        command = [sys.executable, SCRIPT]
+        if db is not None:
+            command += ["--db", db]
+        command += ["--chat-jid", CHAT_JID, "--me", "Alice Example"]
+        command += list(arguments)
+        return subprocess.run(command, capture_output=True, text=True, env=env)
 
-        result = subprocess.run(
-            [
-                sys.executable,
-                SCRIPT,
-                "--db",
-                db,
-                "--chat-jid",
-                CHAT_JID,
-                "--me",
-                "Alice Example",
-                path,
-            ],
-            capture_output=True,
-            text=True,
-        )
+    def test_cli_imports_and_reports(self):
+        db = make_db()
+        result = self.run_cli(write_export(ANDROID), db=db)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("imported 3 new message(s)", result.stdout)
+        self.assertEqual(len(rows(db)), 3, "the CLI must really write the rows")
+
+    def test_unknown_format_exits_nonzero_and_writes_nothing(self):
+        db = make_db()
+        bad = write_export("this is not a WhatsApp export\n")
+        result = self.run_cli(bad, db=db)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("not a supported", result.stderr)
+        self.assertEqual(len(rows(db)), 0)
+
+    def test_invalid_encoding_exits_nonzero(self):
+        db = make_db()
+        bad = os.path.join(tempfile.mkdtemp(prefix="wa_bad_"), "chat.txt")
+        with open(bad, "wb") as handle:
+            handle.write(b"12/31/24, 9:41 PM - Bob: \xff\xfe\n")
+        result = self.run_cli(bad, db=db)
+        self.assertEqual(result.returncode, 2, result.stdout)
+        self.assertIn("not valid UTF-8", result.stderr)
+        self.assertEqual(len(rows(db)), 0)
+
+    def test_db_defaults_to_the_xdg_store(self):
+        root = tempfile.mkdtemp(prefix="wa_xdg_")
+        store = os.path.join(root, "whatsapp-mcp", "store")
+        os.makedirs(store)
+        db = os.path.join(store, "whatsapp.db")
+        connection = sqlite3.connect(db)
+        try:
+            connection.executescript(SCHEMA)
+            connection.commit()
+        finally:
+            connection.close()
+
+        env = dict(os.environ, XDG_DATA_HOME=root)
+        result = self.run_cli(write_export(ANDROID), env=env)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(len(rows(db)), 3)
 
 
 if __name__ == "__main__":
