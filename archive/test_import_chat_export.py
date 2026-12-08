@@ -157,6 +157,11 @@ class ParseTests(unittest.TestCase):
         messages = list(importer.parse_export(f"12/31/24, 9:41 PM - {name}: hi\n"))
         self.assertEqual(messages[0].sender, name)
 
+    def test_sender_names_that_start_like_system_notices_are_people(self):
+        for name in ("Lefty", "Tap Dance", "The Admin", "You", "Left"):
+            messages = list(importer.parse_export(f"12/31/24, 9:41 PM - {name}: hello\n"))
+            self.assertEqual(messages[0].sender, name)
+
     def test_system_lines_with_a_colon_are_not_senders(self):
         for rest in (
             "Tap to learn more: https://example.com/help",
