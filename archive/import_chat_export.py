@@ -1,0 +1,293 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""Import WhatsApp "Export chat" text files into the whatsapp-mcp SQLite store.
+
+The MCP server reads ``<data dir>/store/whatsapp.db`` (``~/.local/share/
+whatsapp-mcp/store/whatsapp.db`` by default, or under ``$XDG_DATA_HOME``).
+A newly linked companion device only receives recent chats, so this script
+fills the ``messages`` table from WhatsApp's own per-chat export instead.
+
+Two export layouts are supported:
+
+    Android:  12/31/24, 9:41 PM - Alice: happy new year
+    iOS:      [12/31/24, 9:41:12 PM] Alice: happy new year
+
+Anything else raises ``ExportFormatError`` instead of guessing. Lines that do
+not start with a timestamp continue the previous message, which is how the
+export represents multi-line messages. System lines (no ``Name:`` part) are
+parsed and then skipped on import.
+
+Standard library only. No network, no phone, no real chat data.
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import re
+import sqlite3
+import sys
+from collections import Counter
+from dataclasses import dataclass
+from datetime import datetime
+from pathlib import Path
+from typing import Iterator, Optional
+
+__all__ = ["ExportFormatError", "Message", "parse_export", "import_export", "main"]
+
+# WhatsApp sometimes prefixes lines with bidi marks or a byte-order mark.
+_INVISIBLE = "\u200e\u200f\ufeff\u202a\u202b\u202c"
+
+_ANDROID = re.compile(
+    r"^(?P<date>\d{1,2}/\d{1,2}/\d{2,4}), "
+    r"(?P<time>\d{1,2}:\d{2}(?::\d{2})?(?: [AP]M)?) - (?P<rest>.*)$"
+)
+_IOS = re.compile(
+    r"^\[(?P<date>\d{1,2}/\d{1,2}/\d{2,4}), "
+    r"(?P<time>\d{1,2}:\d{2}(?::\d{2})?(?: [AP]M)?)\] (?P<rest>.*)$"
+)
+
+# Sender names longer than this are almost certainly a system line that
+# happens to contain ": " in its text (for example a URL).
+_MAX_SENDER_LEN = 64
+
+_SQL_INSERT = """
+INSERT OR IGNORE INTO messages
+    (id, chat_jid, from_me, sender_jid, sender_name, type, text, timestamp, has_media, message_blob)
+VALUES (?, ?, ?, NULL, ?, 'text', ?, ?, 0, NULL)
+"""
+
+_SQL_UPSERT_CHAT = """
+INSERT INTO chats (jid, name, conversation_ts, unread_count)
+VALUES (?, ?, ?, 0)
+ON CONFLICT(jid) DO UPDATE SET
+    conversation_ts = MAX(COALESCE(excluded.conversation_ts, 0), chats.conversation_ts)
+"""
+
+
+class ExportFormatError(ValueError):
+    """The text is not an export this script knows how to read."""
+
+
+@dataclass(frozen=True)
+class Message:
+    """One parsed export line.
+
+    ``sender`` is ``None`` for system lines ("Messages and calls are
+    end-to-end encrypted...", "Alice added Bob", ...). ``timestamp`` is a
+    naive datetime in the exporting phone's local time zone.
+    """
+
+    timestamp: datetime
+    sender: Optional[str]
+    body: str
+
+
+def _parse_timestamp(date: str, time: str, date_order: str) -> datetime:
+    day, month, year = date.split("/")
+    if date_order == "mdy":
+        month, day = day, month
+    year_fmt = "%Y" if len(year) == 4 else "%y"
+    stamp = f"{month}/{day}/{year}, {time}"
+    formats = (
+        f"%m/%d/{year_fmt}, %I:%M %p",
+        f"%m/%d/{year_fmt}, %I:%M:%S %p",
+        f"%m/%d/{year_fmt}, %H:%M",
+        f"%m/%d/{year_fmt}, %H:%M:%S",
+    )
+    for fmt in formats:
+        try:
+            return datetime.strptime(stamp, fmt)
+        except ValueError:
+            continue
+    raise ExportFormatError(
+        f"could not read the date/time {date!r} {time!r} "
+        f"(date order {date_order!r}); pass --date-order dmy for day-first exports"
+    )
+
+
+def _split_sender(rest: str):
+    """Split "Name: body" from a message line; return (None, rest) for system lines."""
+    sender, sep, body = rest.partition(": ")
+    if sep and sender and len(sender) <= _MAX_SENDER_LEN and "\n" not in sender:
+        return sender.strip(), body
+    return None, rest
+
+
+def parse_export(text: str, *, date_order: str = "mdy") -> Iterator[Message]:
+    """Yield ``Message(timestamp, sender, body)`` for every line in an export.
+
+    Raises ExportFormatError when the file is empty or nothing in it matches a
+    supported layout. Parsing never touches a database, so a caller can parse
+    the whole file first and only then write.
+    """
+    if date_order not in ("mdy", "dmy"):
+        raise ValueError("date_order must be 'mdy' or 'dmy'")
+
+    lines = text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    # A trailing newline (or a few) is not a message; keep interior blank lines,
+    # which are legitimate inside a multi-line message body.
+    while lines and not lines[-1].strip():
+        lines.pop()
+    if not lines:
+        raise ExportFormatError("the export file is empty")
+
+    current = None
+    for number, raw in enumerate(lines, start=1):
+        line = raw.lstrip(_INVISIBLE)
+        if not line.strip() and current is None:
+            # A leading blank line is noise, not a format error.
+            continue
+        match = _ANDROID.match(line) or _IOS.match(line)
+        if match:
+            if current is not None:
+                yield current
+            timestamp = _parse_timestamp(match.group("date"), match.group("time"), date_order)
+            sender, body = _split_sender(match.group("rest"))
+            current = Message(timestamp=timestamp, sender=sender, body=body)
+            continue
+        if current is None:
+            raise ExportFormatError(
+                f"line {number} is not a supported export line: {line[:120]!r}. "
+                'Expected Android "12/31/24, 9:41 PM - Name: text" '
+                'or iOS "[12/31/24, 9:41:12 PM] Name: text".'
+            )
+        # Continuation of the previous message (multi-line text); it is yielded
+        # together with the header it belongs to, not as its own message.
+        current = Message(
+            timestamp=current.timestamp,
+            sender=current.sender,
+            body=current.body + "\n" + line,
+        )
+    if current is not None:
+        yield current
+
+
+def _message_id(chat_jid: str, timestamp: int, sender: str, body: str, occurrence: int) -> str:
+    """Deterministic id: re-importing the same file inserts nothing twice.
+
+    ``occurrence`` distinguishes two byte-identical messages sent in the same
+    minute (the Android 12-hour format has minute resolution); it comes from
+    the file order, so it is stable across runs.
+    """
+    digest = hashlib.sha256(
+        "\x1f".join((chat_jid, str(timestamp), sender, body, str(occurrence))).encode("utf-8")
+    ).hexdigest()
+    return "export-" + digest[:40]
+
+
+def import_export(
+    db_path,
+    chat_jid: str,
+    path,
+    my_name: str,
+    *,
+    date_order: str = "mdy",
+) -> int:
+    """Insert one exported chat into the server database; return rows inserted.
+
+    Parses the whole file before opening the database, so a bad export writes
+    nothing. ``my_name`` is compared exactly against the exported sender names
+    to set ``from_me``. Timestamps are interpreted in the local time zone of
+    the machine running this script. Re-running is idempotent.
+    """
+    messages = list(
+        parse_export(Path(path).read_text(encoding="utf-8-sig"), date_order=date_order)
+    )
+    if not Path(db_path).exists():
+        raise RuntimeError(
+            f"{db_path} does not exist; start the whatsapp-mcp server once so it "
+            "creates the database, stop it, then run this import"
+        )
+
+    connection = sqlite3.connect(str(db_path))
+    try:
+        exists = connection.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'messages'"
+        ).fetchone()
+        if not exists:
+            raise RuntimeError(
+                f"{db_path} has no messages table; start the whatsapp-mcp server once "
+                "so it creates the schema, stop it, then run this import"
+            )
+
+        seen = Counter()
+        inserted = 0
+        newest = 0
+        for message in messages:
+            if message.sender is None:
+                continue
+            timestamp = int(message.timestamp.timestamp())
+            key = (timestamp, message.sender, message.body)
+            seen[key] += 1
+            cursor = connection.execute(
+                _SQL_INSERT,
+                (
+                    _message_id(chat_jid, timestamp, message.sender, message.body, seen[key]),
+                    chat_jid,
+                    1 if message.sender == my_name else 0,
+                    message.sender,
+                    message.body,
+                    timestamp,
+                ),
+            )
+            inserted += cursor.rowcount
+            newest = max(newest, timestamp)
+
+        if newest:
+            connection.execute(_SQL_UPSERT_CHAT, (chat_jid, chat_jid, newest))
+        connection.commit()
+    finally:
+        connection.close()
+    return inserted
+
+
+def main(argv=None) -> int:
+    parser = argparse.ArgumentParser(
+        description='Import a WhatsApp "Export chat" .txt file into whatsapp-mcp.',
+        epilog=(
+            "Stop the MCP server before importing. Back up whatsapp.db first. "
+            "Text only: media appears as <Media omitted>."
+        ),
+    )
+    parser.add_argument("export_file", type=Path, help="the exported .txt file")
+    parser.add_argument(
+        "--db",
+        type=Path,
+        required=True,
+        help="path to whatsapp.db (default: ~/.local/share/whatsapp-mcp/store/whatsapp.db)",
+    )
+    parser.add_argument("--chat-jid", required=True, help="JID of the chat, e.g. 1234567890@s.whatsapp.net")
+    parser.add_argument(
+        "--me",
+        required=True,
+        help="your own display name exactly as it appears in the export (sets from_me)",
+    )
+    parser.add_argument(
+        "--date-order",
+        choices=("mdy", "dmy"),
+        default="mdy",
+        help="order of day and month in the export; default mdy (US-style 12/31/24)",
+    )
+    args = parser.parse_args(argv)
+
+    try:
+        imported = import_export(
+            args.db, args.chat_jid, args.export_file, args.me, date_order=args.date_order
+        )
+    except ExportFormatError as error:
+        print(f"error: {error}", file=sys.stderr)
+        return 2
+    except (OSError, RuntimeError, sqlite3.Error) as error:
+        print(f"error: {error}", file=sys.stderr)
+        return 1
+
+    print(
+        f"imported {imported} new message(s) into {args.chat_jid}; "
+        "re-running the same file will insert 0"
+    )
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

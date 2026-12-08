@@ -32,3 +32,6 @@ jobs:
 
       - name: Run offline regression suite
         run: python pair/test_wa_qr_live.py
+
+      - name: Run export importer tests
+        run: python archive/test_import_chat_export.py
