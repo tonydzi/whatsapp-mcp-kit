@@ -66,7 +66,7 @@ Day-first exports (`31/12/24`) need `--date-order dmy`; the default is US-style
 python archive/test_import_chat_export.py
 ```
 
-22 tests: synthetic Android and iOS exports, a throwaway database with the
+24 tests: synthetic Android and iOS exports, a throwaway database with the
 server's real schema, multi-line messages, idempotency, duplicate texts in the
 same minute, corrected attribution on a re-run, a NULL `conversation_ts`, a
 time-zone change between runs, long sender names, system lines containing a
