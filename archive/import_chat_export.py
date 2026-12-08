@@ -32,6 +32,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from typing import Iterator, Optional
+from urllib.parse import quote
 
 __all__ = ["ExportFormatError", "Message", "parse_export", "import_export", "main"]
 
