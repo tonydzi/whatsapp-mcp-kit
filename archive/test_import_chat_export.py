@@ -248,6 +248,51 @@ class ImportTests(unittest.TestCase):
         alice = [row for row in found if row["sender_name"] == "Alice Example"]
         self.assertEqual([row["id"] for row in alice], ["LIVE-1"], "live id preserved")
 
+    def test_backfill_after_live_sync_matches_android_minute(self):
+        # Android's 12-hour export drops seconds; the live row keeps them.
+        db = make_db()
+        live_ts = int(datetime(2024, 12, 31, 21, 41, 12).timestamp())
+        connection = sqlite3.connect(db)
+        try:
+            connection.execute(
+                "INSERT INTO messages"
+                " (id, chat_jid, from_me, sender_name, type, text, timestamp)"
+                " VALUES ('LIVE-1', ?, 1, 'Alice Example', 'text', 'hi', ?)",
+                (CHAT_JID, live_ts),
+            )
+            connection.commit()
+        finally:
+            connection.close()
+
+        path = write_export("12/31/24, 9:41 PM - Alice Example: hi\n")
+        self.assertEqual(importer.import_export(db, CHAT_JID, path, "Alice Example"), 0)
+
+        found = rows(db)
+        self.assertEqual(len(found), 1, "the live row must not be duplicated")
+        self.assertEqual(found[0]["id"], "LIVE-1")
+
+    def test_android_minute_match_still_keeps_a_second_identical_message(self):
+        db = make_db()
+        live_ts = int(datetime(2024, 12, 31, 21, 41, 12).timestamp())
+        connection = sqlite3.connect(db)
+        try:
+            connection.execute(
+                "INSERT INTO messages"
+                " (id, chat_jid, from_me, sender_name, type, text, timestamp)"
+                " VALUES ('LIVE-1', ?, 1, 'Alice Example', 'text', 'hi', ?)",
+                (CHAT_JID, live_ts),
+            )
+            connection.commit()
+        finally:
+            connection.close()
+
+        path = write_export(
+            "12/31/24, 9:41 PM - Alice Example: hi\n"
+            "12/31/24, 9:41 PM - Alice Example: hi\n"
+        )
+        self.assertEqual(importer.import_export(db, CHAT_JID, path, "Alice Example"), 1)
+        self.assertEqual(len(rows(db)), 2)
+
     def test_actor_prefixed_subject_notice_is_not_a_message(self):
         rest = 'Bob changed the subject from "old" to "News: today"'
         messages = list(importer.parse_export(f"12/31/24, 9:41 PM - {rest}\n"))
