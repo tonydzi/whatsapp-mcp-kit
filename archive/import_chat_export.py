@@ -101,6 +101,14 @@ SELECT COUNT(*) FROM messages
 WHERE chat_jid = ? AND timestamp = ? AND sender_name IS ? AND text IS ?
 """
 
+# Android's 12-hour export has minute resolution, while a live-synced row
+# keeps WhatsApp's seconds. Match the whole minute so the same message is not
+# stored twice; the occurrence counter still lets identical messages through.
+_SQL_COUNT_MATCHING_MINUTE = """
+SELECT COUNT(*) FROM messages
+WHERE chat_jid = ? AND timestamp BETWEEN ? AND ? AND sender_name IS ? AND text IS ?
+"""
+
 # NULL + x is NULL in SQLite, so both sides are coalesced before MAX.
 _SQL_UPSERT_CHAT = """
 INSERT INTO chats (jid, name, conversation_ts, unread_count)
@@ -126,6 +134,7 @@ class Message:
     timestamp: datetime
     sender: Optional[str]
     body: str
+    has_seconds: bool = True
 
 
 def _parse_timestamp(date: str, time: str, date_order: str) -> datetime:
@@ -174,10 +183,12 @@ def _parse_header(line: str, date_order: str) -> Optional[Message]:
     if match is None:
         return None
     sender, body = _split_sender(match.group("rest"))
+    time_text = match.group("time")
     return Message(
-        timestamp=_parse_timestamp(match.group("date"), match.group("time"), date_order),
+        timestamp=_parse_timestamp(match.group("date"), time_text, date_order),
         sender=sender,
         body=body,
+        has_seconds=time_text.count(":") == 2,
     )
 
 
@@ -206,6 +217,7 @@ def _continued(message: Message, line: str) -> Message:
         timestamp=message.timestamp,
         sender=message.sender,
         body=message.body + "\n" + line,
+        has_seconds=message.has_seconds,
     )
 
 
@@ -302,9 +314,15 @@ def _store_messages(connection, chat_jid: str, messages, my_name: str) -> int:
         # carry WhatsApp ids, not export ids, so compare the content instead.
         # Counting identical occurrences keeps two byte-identical messages in
         # one minute landing twice while a live row is never inserted again.
-        matching = connection.execute(
-            _SQL_COUNT_MATCHING, (chat_jid, timestamp, message.sender, message.body)
-        ).fetchone()[0]
+        if message.has_seconds:
+            matching = connection.execute(
+                _SQL_COUNT_MATCHING, (chat_jid, timestamp, message.sender, message.body)
+            ).fetchone()[0]
+        else:
+            matching = connection.execute(
+                _SQL_COUNT_MATCHING_MINUTE,
+                (chat_jid, timestamp, timestamp + 59, message.sender, message.body),
+            ).fetchone()[0]
         if matching >= seen_content[content_key]:
             continue
         connection.execute(
