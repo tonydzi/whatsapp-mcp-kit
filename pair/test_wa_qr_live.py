@@ -94,6 +94,66 @@ def check(name, cond, detail=""):
         FAILS.append(name)
 
 
+def _respawn_case(tmp, second_code):
+    """Drive pair() with stubbed children: the first prints CODE-1 and dies, the
+    second prints `second_code` after the loop has respawned it.
+
+    Returns (rendered codes, status calls). No node, no network, no phone.
+    """
+    work = tempfile.mkdtemp(dir=tmp, prefix="respawn_")
+    rendered, states = [], []
+    log_path = os.path.join(work, "server.log")
+    children = []
+
+    class FakeChild:
+        def __init__(self, log, start_code=None, poll_code=None):
+            self.log, self.poll_code, self.polls = log, poll_code, 0
+            self.pid = 4242
+            if start_code:
+                self._write(start_code)
+
+        def _write(self, code):
+            self.log.write("QR_RAW_BEGIN" + code + "QR_RAW_END")
+            self.log.flush()
+
+        def poll(self):
+            self.polls += 1
+            if len(children) == 2 and self.poll_code and self.polls == 1:
+                self._write(self.poll_code)
+            # The first bridge dies after its first turn; the second stays alive.
+            return 1 if len(children) == 1 and self.polls >= 1 else None
+
+    def fake_popen(_args, **kwargs):
+        log = kwargs.get("stdout")
+        if not children:
+            child = FakeChild(log, start_code="CODE-1")
+        else:
+            child = FakeChild(log, poll_code=second_code)
+        children.append(child)
+        return child
+
+    def record_state(state, **extra):
+        states.append((state, extra.get("generation")))
+
+    with patch.object(w, "WORK", work), patch.object(w, "LOG", log_path), \
+         patch.object(w, "QR_TXT", os.path.join(work, "qr_string.txt")), \
+         patch.object(w, "QR_PNG", os.path.join(work, "qr.png")), \
+         patch.object(w, "PAGE", os.path.join(work, "index.html")), \
+         patch.object(w, "STATUS", os.path.join(work, "status.json")), \
+         patch.object(w, "paired", return_value=False), \
+         patch.object(w, "vendor_ok", return_value=[]), \
+         patch.object(w, "live_nodes", return_value=[]), \
+         patch.object(w, "write_page", lambda port: None), \
+         patch.object(w, "serve", return_value=(object(), 9123)), \
+         patch.object(w, "render", side_effect=lambda code: rendered.append(code)), \
+         patch.object(w, "set_status", side_effect=record_state), \
+         patch.object(w, "hard_kill", lambda pid: None), \
+         patch.object(w.shutil, "which", return_value="node"), \
+         patch.object(w.subprocess, "Popen", side_effect=fake_popen):
+        w.pair(9123, 6, False, False)
+    return rendered, states
+
+
 def main():
     tmp = tempfile.mkdtemp(prefix="wa_qr_test_")
 
@@ -389,6 +449,21 @@ def main():
         except TypeError:
             rc_unknown = -1
         check("unknown inventory refuses pairing before server start", rc_unknown == 3 and not server.called)
+
+    # --- 7. REGRESSION (issue #6): a respawn must not show the dead bridge's code again
+    rendered, states = _respawn_case(tmp, "CODE-2")
+    check("respawn: the dead bridge's code is not rendered again",
+          rendered == ["CODE-1", "CODE-2"], "rendered=%s" % rendered)
+    after_boot = states[[i for i, s in enumerate(states) if s[0] == "BOOT" and s[1] == 1][0]:]
+    check("respawn: the page leaves BOOT only when the new code arrives",
+          [s for s in after_boot if s[0] == "QR"][:1] == [("QR", 2)], str(after_boot))
+    check("respawn: the new code is generation 2",
+          states[-1][1] == 2 or any(s == ("QR", 2) for s in states), str(states[-3:]))
+
+    rendered_same, states_same = _respawn_case(tmp, "CODE-1")
+    check("respawn: the same string after a respawn is still a new code",
+          rendered_same == ["CODE-1", "CODE-1"] and any(s == ("QR", 2) for s in states_same),
+          "rendered=%s states=%s" % (rendered_same, states_same[-3:]))
 
     print("\n" + ("ALL GREEN (%d checks)" % len(RAN) if not FAILS
                   else "RED (%d of %d): %s" % (len(FAILS), len(RAN), ", ".join(FAILS))))
