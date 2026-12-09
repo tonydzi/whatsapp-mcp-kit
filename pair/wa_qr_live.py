@@ -142,6 +142,16 @@ def _read(path):
         return ""
 
 
+def _read_from(path, offset):
+    """Text written to path after byte offset (undecodable bytes dropped)."""
+    try:
+        with open(path, "rb") as f:
+            f.seek(offset)
+            return f.read().decode("utf-8", "ignore")
+    except OSError:
+        return ""
+
+
 def vendor_ok():
     problems = []
     if not os.path.exists(VENDOR_ENTRY):
@@ -533,6 +543,9 @@ def pair(port, timeout_sec, force, open_page):
 
     last, gen, deadline = None, 0, time.time() + timeout_sec
     last_qr_at, respawns = time.time(), 0
+    # Only output written since this offset belongs to the current child: a code
+    # printed by a dead bridge must not be shown again after a respawn.
+    qr_offset, fresh_child = 0, True
     try:
         while time.time() < deadline:
             # A pause between codes is NORMAL, not a fault: the server emits a code, waits,
@@ -551,9 +564,12 @@ def pair(port, timeout_sec, force, open_page):
                 print("LINKED: account and identity state saved; verify fresh inbound separately.")
                 time.sleep(4)                    # let the page show "done"
                 return 0
-            blocks = QR_RE.findall(_read(LOG))
-            if blocks and blocks[-1] != last:
+            blocks = QR_RE.findall(_read_from(LOG, qr_offset))
+            # In a new child's own output the first code is new even when it is
+            # the same string as the one the dead bridge printed.
+            if blocks and (fresh_child or blocks[-1] != last):
                 last = blocks[-1]
+                fresh_child = False
                 gen += 1
                 with open(QR_TXT, "w", encoding="ascii", errors="ignore") as f:
                     f.write(last)
@@ -568,7 +584,12 @@ def pair(port, timeout_sec, force, open_page):
                                note="bridge died, restarting (%d/3)" % respawns)
                     child = subprocess.Popen([shutil.which("node"), VENDOR_ENTRY],
                                              stdin=subprocess.PIPE, stdout=log, stderr=log)
-                    last, last_qr_at = None, time.time()
+                    # Read only what the new child writes: keep the last code
+                    # and the generation, but start a fresh window.
+                    log.flush()
+                    qr_offset = os.path.getsize(LOG) if os.path.exists(LOG) else 0
+                    fresh_child = True
+                    last_qr_at = time.time()
                     print("bridge died -- restarted (%d/3), pid=%s" % (respawns, child.pid),
                           flush=True)
                     continue
